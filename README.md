@@ -420,13 +420,37 @@ Results are saved as `<ID>__results.csv` in `searches/`.
 
 **2. Filter out rows you do not need (optional)**
 
-`filter` removes rows and writes `<ID>__filtered.csv`. Filters chain: each run reads the existing filtered file, or the results file if there is none, and rewrites it. You can combine `--language`, `--source`, `--doi` and `--downloaded` in one run:
+`filter` removes rows and writes `<ID>__filtered.csv`. Filters chain: each run reads the existing filtered file, or the results file if there is none, and rewrites it. You can combine any of the options below in one run:
 ```bash
 # drop German rows, and rows that are not downloaded yet
 llmexer search filter --pid llm-survey-2026 --file 20260401-bfdd863d.yaml --language de --downloaded
+
+# papers from 2020 on, cited more than 5 times, with an abstract, and no reviews or errata
+llmexer search filter --year-from 2020 --min-citations 6 --has-abstract --exclude-keyword "review|erratum"
 ```
 
-Leave out `--file` to apply the same filters to every search in the project. Each applied filter is logged, so you can see later what was removed.
+<a id="filter-options"></a>
+
+| Option | Keeps |
+|---|---|
+| `--language CODE` | rows whose language is not `CODE` |
+| `--source NAME` | rows whose `entry_source` is not `NAME` |
+| `--only-source NAME` | only rows whose `entry_source` is `NAME` (case-insensitive, repeatable) |
+| `--doi DOI` | rows whose DOI is not `DOI` |
+| `--has-doi` | only rows with a DOI |
+| `--has-abstract` | only rows with an abstract |
+| `--year-from Y` / `--year-to Y` | only papers published in that range (both ends included) |
+| `--min-citations N` | only papers cited at least `N` times (`1` = cited at all, "more than 5" = `6`) |
+| `--min-references N` | only papers with at least `N` references (drops editorials and short items) |
+| `--open-access` | only open-access papers |
+| `--keyword REGEX` | only papers whose title or abstract matches (case-insensitive). Given more than once, all must match; use `a\|b` for either |
+| `--exclude-keyword REGEX` | papers whose title or abstract does not match (case-insensitive, repeatable) |
+| `--downloaded` | only papers whose PDF is downloaded |
+| `--extracted` | only papers with extracted text (TXT or Markdown) |
+
+The year, citation, reference and open-access filters need a value. A row that does not have it is removed, and the output says how many such rows there were. PubMed, arXiv and Zenodo report no citation or reference counts, for example. An invalid regular expression stops the command before any file changes.
+
+Leave out `--file` to apply the same filters to every search in the project. Each applied filter is logged (see [Change log](#change-log)), so you can see later what was removed.
 
 **3. Export search results as HTML (optional)**
 ```bash
@@ -577,7 +601,7 @@ This scenario continues Scenario 5. The `abstracts` sub-experiment screens the s
 llmexer --dry-run analysis draw-prisma --pid llm-survey-2026
 ```
 
-Without `--field`, only the identification boxes are filled: records per database, duplicates, and records removed by `search filter`. The other boxes show `n = ?`.
+Without `--field`, only the identification boxes are filled: records per database, duplicates, and records removed by `search filter`, split by filter. The other boxes show `n = ?`.
 
 **2. Add the screening decisions**
 
@@ -810,7 +834,7 @@ The `papers` category manages the PDFs of a project.
 | `find --missing` | Lists the papers of a search CSV whose PDF is not in `papers/` (the `pdf_downloaded` column is not used, since it can be out of date). Needs `--search-file`. `--filename-only` or `--doi-only` prints just that value, one per line (rows without it are left out). Changes nothing. | `llmexer papers find --missing --search-file 20260401-abc123__filtered.csv` |
 | `list` | Lists the files in the project's `papers/` folder. `--created` adds the creation time of each file. Sort with `--sort-by alpha` (default), `--sort-by date` (creation date) or `--sort-by size` (file size), and reverse with `--desc`. | `llmexer papers list --sort-by date --desc` |
 | `show` | Shows one row per paper with its file types (PDF, TXT, MD), their sizes and the creation date. Any other files in `papers/` are listed in a separate *Other files* table. The Created (PDF) column shows when the PDF was created; for a paper without a PDF, it shows the date of its oldest file and names that file's type. Takes the same `--sort-by` and `--desc` as `list`; `size` sorts by the PDF size (all files of a paper without a PDF). Aliases: `view`, `table`. | `llmexer papers show --pid my-project` |
-| `remove` | Removes papers by `--doi` or by full file name (`--name`). Deletes the PDF and its extracted TXT / Markdown from `papers/`, and removes the row from every filtered CSV (created from the results CSV when missing) and from the merged filtered CSV. Results CSVs never change. Removed rows are logged in `searches/logs/filters-applied.log`, like `search filter`. Asks first unless you pass `--yes`. Supports `--dry-run`. Same as `search remove`. Alias: `delete`. | `llmexer papers remove --name 2023_Smith_Title_10.1234_x.pdf` |
+| `remove` | Removes papers by `--doi` or by full file name (`--name`). Deletes the PDF and its extracted TXT / Markdown from `papers/`, and removes the row from every filtered CSV (created from the results CSV when missing) and from the merged filtered CSV. Results CSVs never change. Removed rows are logged in `searches/logs/search-changes.jsonl`, like `search filter`. Asks first unless you pass `--yes`. Supports `--dry-run`. Same as `search remove`. Alias: `delete`. | `llmexer papers remove --name 2023_Smith_Title_10.1234_x.pdf` |
 | `stats` | Shows statistics for the `papers/` folder: papers by year (from `YEAR_...` file names), how many papers have a PDF, TXT or Markdown file, and the number and size of files per type. | `llmexer papers stats --pid my-project` |
 
 ## 🔍 CLI category: **search**
@@ -854,10 +878,11 @@ Each engine's raw responses go to `searches/jsons/<ID>__<engine>_results_raw.jso
 | `run --file` | Runs a search from a configuration file. Use `--rewrite` to replace existing result files. | `llmexer search run --file 20260401-abc123.yaml` |
 | `rename` | Renames a search and all the files that belong to it. | `llmexer search rename --old-id 20260401-abc123 --new-id my-search` |
 | `stats` | Shows the statistics of a search: papers per year, plus a breakdown by open access, language, download state and source. | `llmexer search stats --file 20260401-abc123.yaml` |
-| `filter` | Removes rows from a search and rewrites its filtered CSV. Filters chain, and you can combine `--language`, `--source`, `--doi` and `--downloaded`. Leave out `--file` to filter every search. Each applied filter is logged. | `llmexer search filter --file 20260401-abc123.yaml --language de --downloaded` |
+| `filter` | Removes rows from a search and rewrites its filtered CSV. Filters chain and can be combined; see [the filter options](#filter-options). Leave out `--file` to filter every search. Each applied filter is logged (see [Change log](#change-log)). | `llmexer search filter --file 20260401-abc123.yaml --language de --downloaded` |
 | `remove` | Same as `papers remove`: removes papers by `--doi` or `--name` from the filtered CSVs and from `papers/`. Alias: `delete`. | `llmexer search remove --doi 10.1234/x` |
 | `merge` | Merges the project's search CSVs into one deduplicated results file and one deduplicated filtered file, marking which search each row came from and how often it was found. Supports `--rewrite` and `--dry-run`. | `llmexer search merge --pid my-project` |
 | `sync` | Reconciles a search against the project's `papers/` folder and updates which files each row has. Pass `--add-local-extra-pdfs` to also list PDFs that no row mentions yet. Leave out `--file` to sync every search. Supports `--dry-run`. | `llmexer search sync --file 20260401-abc123.yaml` |
+| `log` | Shows the changes made to the search CSVs as a table. Narrow it with `--file` and `--action` (repeatable); `--json` prints the entries as JSON lines. | `llmexer search log --action filter --json` |
 | `export` | Renders search results as an HTML page next to the CSV, with sortable columns, per-column filters, clickable DOIs and collapsible abstracts. Leave out `--file` and `--csv-file` to export the whole project. Supports `--rewrite` and `--dry-run`. | `llmexer search export --file 20260401-abc123.yaml` |
 
 Write the query in **one** of the two notations. `llmexer` translates it for each engine. A query that mixes both is rejected. Every engine searches title and abstract.
@@ -870,6 +895,18 @@ Write the query in **one** of the two notations. `llmexer` translates it for eac
 | phrase, grouping | `"abstract screening"`, `( ... )` | same |
 
 OpenAlex operators count only in uppercase, so `rock and roll` is three search words. Nothing inside quotes is translated. arXiv can only exclude a term after another one (`llm NOT survey`), not at the start or after `OR`.
+
+#### Change log
+
+Every command that changes a search CSV (`search run`, `filter`, `remove`, `sync`, `merge`, `papers remove` and `papers download --search-file`) adds one JSON line to `searches/logs/search-changes.jsonl`:
+
+```json
+{"schema": 1, "timestamp": "2026-11-29T10:15:02+01:00", "llmexer_version": "0.6.4", "command": "search filter", "action": "filter", "search_id": "20260401-abc123", "file": "20260401-abc123__filtered.csv", "description": "language=de", "criteria": {"language": "de"}, "rows_in": 412, "rows_out": 398, "removed_dois": ["10.1/x"], "removed_without_doi": 0, "details": {}}
+```
+
+`action` is one of `add`, `filter`, `remove`, `sync` or `merge`. `removed_dois` lists the DOIs of the rows taken out, and `removed_without_doi` counts the removed rows that have no DOI. `details` holds extra values for some actions: the engine and its counts for `add`, the updated and added rows for `sync`, and the merged searches for `merge`. `analysis draw-prisma` reads this file to split *records marked as ineligible by automation tools* by filter.
+
+A project with an older `filters-applied.log` has it converted on the next change. The old file is kept as `filters-applied.log.bak`. Its entries are marked `"legacy": true` and have no `removed_dois`.
 
 #### Own search string per engine
 

@@ -8,6 +8,7 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
+from llmexer.base.search_changes import read_changes
 from llmexer.cli import app
 from llmexer.exceptions import UnexpectedCLIParamsException
 
@@ -167,17 +168,22 @@ def test_filter_chains_on_existing_filtered(projects_dir, mock_no_dotenv, experi
 
 
 def test_filter_logs_applied(projects_dir, mock_no_dotenv, experiment_with_search):
-    """Each applied filter appends a line to searches/logs/filters-applied.log."""
+    """Each applied filter appends an entry to searches/logs/search-changes.jsonl."""
     pid, search_id, searches_path = experiment_with_search
 
     assert _invoke(pid, search_id, "--language", "de").exit_code == 0
 
-    log_path = searches_path / "logs" / "filters-applied.log"
-    assert log_path.exists()
-    content = log_path.read_text(encoding="utf-8").strip()
-    assert (
-        f"search file: {search_id}__filtered.csv; " "filter applied: language=de ; input rows: 3; output rows: 2"
-    ) in content
+    entries = read_changes(searches_path)
+    assert len(entries) == 1
+    entry = entries[0]
+    assert entry["command"] == "search filter"
+    assert entry["action"] == "filter"
+    assert entry["search_id"] == search_id
+    assert entry["file"] == f"{search_id}__filtered.csv"
+    assert entry["description"] == "language=de"
+    assert entry["criteria"] == {"language": "de"}
+    assert (entry["rows_in"], entry["rows_out"]) == (3, 2)
+    assert len(entry["removed_dois"]) + entry["removed_without_doi"] == 1
 
 
 def test_filter_no_criteria_raises(projects_dir, mock_no_dotenv, experiment_with_search):
@@ -233,7 +239,7 @@ def test_filter_dry_run(projects_dir, mock_no_dotenv, experiment_with_search):
     assert result.exit_code == 0
     assert "Dry run" in result.output
     assert not (searches_path / f"{search_id}__filtered.csv").exists()
-    assert not (searches_path / "logs" / "filters-applied.log").exists()
+    assert not (searches_path / "logs" / "search-changes.jsonl").exists()
 
 
 def _write_search(searches_path, search_id, rows):
@@ -284,10 +290,12 @@ def test_filter_all_searches_when_no_file(projects_dir, mock_no_dotenv, monkeypa
     assert "de" not in set(df_b["language"])
     assert len(df_a) == 1 and len(df_b) == 1
 
-    # Each search has its own line in the shared log.
-    log = (searches_path / "logs" / "filters-applied.log").read_text(encoding="utf-8")
-    assert "search file: 20260101-aaaaaaaa__filtered.csv; filter applied: language=de" in log
-    assert "search file: 20260102-bbbbbbbb__filtered.csv; filter applied: language=de" in log
+    # Each search has its own entry in the shared log.
+    logged = [(entry["file"], entry["description"]) for entry in read_changes(searches_path)]
+    assert logged == [
+        ("20260101-aaaaaaaa__filtered.csv", "language=de"),
+        ("20260102-bbbbbbbb__filtered.csv", "language=de"),
+    ]
 
 
 def test_filter_no_searches_no_file(projects_dir, mock_no_dotenv, monkeypatch):
@@ -300,3 +308,43 @@ def test_filter_no_searches_no_file(projects_dir, mock_no_dotenv, monkeypatch):
     result = runner.invoke(app, ["search", "filter", "--pid", pid, "--language", "de"])
     assert result.exit_code == 0, result.output
     assert "No searches found." in result.output
+
+
+def _write_citations(searches_path, search_id, counts):
+    rows = []
+    for index, count in enumerate(counts):
+        rows.append(
+            {
+                "search_engine_internal_id": f"p{index}",
+                "title": f"Paper {index}",
+                "doi": f"10.1/{index}",
+                "citationCount": count,
+            }
+        )
+    pd.DataFrame(rows).to_csv(searches_path / f"{search_id}__results.csv", sep=";", index=False)
+
+
+@pytest.mark.parametrize("minimum, kept", [(1, ["p1", "p2", "p3"]), (6, ["p3"])])
+def test_filter_min_citations(projects_dir, mock_no_dotenv, experiment_with_search, minimum, kept):
+    """--min-citations keeps papers cited at least N times and drops rows without a count."""
+    pid, search_id, searches_path = experiment_with_search
+    _write_citations(searches_path, search_id, [0, 1, 5, 6, None])
+
+    result = _invoke(pid, search_id, "--min-citations", str(minimum))
+
+    assert result.exit_code == 0, result.output
+    assert "1 row(s) had no citation count" in result.output
+    df = pd.read_csv(searches_path / f"{search_id}__filtered.csv", sep=";")
+    assert list(df["search_engine_internal_id"]) == kept
+    (entry,) = read_changes(searches_path)
+    assert entry["description"] == f"min-citations={minimum}"
+    assert entry["criteria"] == {"min_citations": minimum}
+    assert entry["removed_dois"][-1] == "10.1/4"
+
+
+def test_filter_min_citations_must_be_positive(projects_dir, mock_no_dotenv, experiment_with_search):
+    pid, search_id, _ = experiment_with_search
+
+    result = _invoke(pid, search_id, "--min-citations", "0")
+
+    assert result.exit_code == 2

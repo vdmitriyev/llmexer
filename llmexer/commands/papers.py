@@ -33,6 +33,7 @@ from llmexer.base.search import (
     merge_search_csvs,
     read_search_params,
 )
+from llmexer.base.search_changes import append_merge_change
 from llmexer.common import (
     ensure_directory_exists,
     format_bytes_console_ui,
@@ -294,7 +295,7 @@ def download(
     if search_file and not settings.dry_run:
         from llmexer.commands.search import _search_id_from_file, _sync_search
 
-        _sync_search(_search_id_from_file(search_file), experiment_path, add_new_rows=False)
+        _sync_search(_search_id_from_file(search_file), experiment_path, add_new_rows=False, command="papers download")
 
 
 @app.command()
@@ -873,8 +874,10 @@ REMOVE_NAME_HELP = (
 REMOVE_YES_HELP = "Remove without asking for confirmation."
 
 
-def remove_papers(pid: Optional[str], doi: Optional[List[str]], name: Optional[List[str]], yes: bool) -> None:
-    """Shared body of `papers remove` and `search remove`."""
+def remove_papers(
+    pid: Optional[str], doi: Optional[List[str]], name: Optional[List[str]], yes: bool, command: str = "papers remove"
+) -> None:
+    """Shared body of `papers remove` and `search remove`; ``command`` is the name written to the change log."""
 
     from llmexer.commands.search import (
         MERGED_FILTERED_SUFFIX,
@@ -920,7 +923,7 @@ def remove_papers(pid: Optional[str], doi: Optional[List[str]], name: Optional[L
     for search_id in search_ids:
         _, query, year, only_open_access = read_search_params(f"{search_id}.yaml", experiment_path)
         print_search_header(pid, search_id, query, year, only_open_access)
-        _filter_search(search_id, experiment_path, filters)
+        _filter_search(search_id, experiment_path, filters, command=command, action="remove")
 
     merged_filtered_path = os.path.join(searches_path, f"{pid}{MERGED_FILTERED_SUFFIX}")
     if search_ids and os.path.exists(merged_filtered_path):
@@ -928,8 +931,17 @@ def remove_papers(pid: Optional[str], doi: Optional[List[str]], name: Optional[L
             cprint(f"[bold yellow]Dry run:[/bold yellow] would write '{merged_filtered_path}'")
         else:
             _, filtered_csvs = gather_search_csvs(searches_path)
-            merged_df, _ = merge_search_csvs(filtered_csvs, "__filtered")
+            merged_df, run_columns = merge_search_csvs(filtered_csvs, "__filtered")
             merged_df.to_csv(merged_filtered_path, index=False, encoding="utf-8", sep=";")
+            append_merge_change(
+                searches_path,
+                command=command,
+                pid=pid,
+                output_path=merged_filtered_path,
+                csv_paths=filtered_csvs,
+                merged_df=merged_df,
+                run_columns=run_columns,
+            )
             cprint(f"Rebuilt merged filtered results: [bold]{Path(merged_filtered_path).name}[/bold]")
 
     if not settings.dry_run:
@@ -955,7 +967,7 @@ def remove(
     Removes the paper's row from every <id>__filtered.csv (created from <id>__results.csv when missing) and from
     the merged filtered CSV. The <id>__results.csv files are never changed.
 
-    Removed rows are logged in searches/logs/filters-applied.log, like `search filter`. Same as `search remove`.
+    Removed rows are logged in searches/logs/search-changes.jsonl, like `search filter`. Same as `search remove`.
     """
 
     remove_papers(pid, doi, name, yes)

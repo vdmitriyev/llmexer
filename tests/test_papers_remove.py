@@ -1,12 +1,12 @@
 """Tests for the `papers remove` and `search remove` commands."""
 
 import os
-import re
 
 import pandas as pd
 import pytest
 from typer.testing import CliRunner
 
+from llmexer.base.search_changes import read_changes
 from llmexer.cli import app
 from llmexer.commands.search import _PAPER_CSV_COLUMNS
 from llmexer.exceptions import PaperRemoveException, UnexpectedCLIParamsException
@@ -160,12 +160,16 @@ def test_remove_logs_like_search_filter(experiment):
     assert result.exit_code == 0, result.output
     assert f"Excluded name={PDF_A}" in result.output
 
-    # Same pattern `analysis draw-prisma` reads the applied filters with.
-    filters_log = (experiment / "searches" / "logs" / "filters-applied.log").read_text(encoding="utf-8")
-    match = re.search(r"search file: (\S+); filter applied: (.*?) ; input rows", filters_log)
-    assert match.group(1) == f"{SEARCH_ID}__filtered.csv"
-    assert match.group(2) == f"name={PDF_A}"
-    assert "input rows: 2; output rows: 1" in filters_log
+    entries = read_changes(experiment / "searches")
+    removals = [entry for entry in entries if entry["action"] == "remove"]
+    assert len(removals) == 1
+    entry = removals[0]
+    assert entry["command"] == "papers remove"
+    assert entry["file"] == f"{SEARCH_ID}__filtered.csv"
+    assert entry["description"] == f"name={PDF_A}"
+    assert entry["criteria"] == {"doi": [], "name": [PDF_A]}
+    assert (entry["rows_in"], entry["rows_out"]) == (2, 1)
+    assert entry["removed_dois"] == [DOI_A.lower()]
 
 
 def test_remove_leaves_unmatched_search_alone(experiment):
@@ -178,8 +182,7 @@ def test_remove_leaves_unmatched_search_alone(experiment):
 
     assert result.exit_code == 0, result.output
     assert not (experiment / "searches" / f"{other_id}__filtered.csv").exists()
-    filters_log = (experiment / "searches" / "logs" / "filters-applied.log").read_text(encoding="utf-8")
-    assert other_id not in filters_log
+    assert other_id not in [entry["search_id"] for entry in read_changes(experiment / "searches")]
 
 
 def test_remove_unknown_identifier_changes_nothing(experiment):

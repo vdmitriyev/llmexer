@@ -17,12 +17,13 @@ from llmexer.base.search import (
     _source_column_name,
     gather_search_csvs,
 )
+from llmexer.base.search_changes import SearchFilter
 from llmexer.constants import PAPERS_DIR, SEARCHES_DIR
 from llmexer.exceptions import PaperRemoveException, UnexpectedCLIParamsException
 
 
 def removal_filter(dois: list[str], names: list[str]):
-    """Return a ``(description, keep_mask)`` pair in the shape ``_filter_search()`` takes."""
+    """Return a ``SearchFilter`` in the shape ``_filter_search()`` takes."""
 
     wanted_dois = {_normalize_text(doi) for doi in dois}
     wanted_names = set(names)
@@ -32,7 +33,8 @@ def removal_filter(dois: list[str], names: list[str]):
     def keep_mask(df: pd.DataFrame) -> pd.Series:
         return ~_removal_mask(df, wanted_dois, wanted_names)
 
-    return description, keep_mask
+    criteria = {"doi": list(dois), "name": list(names)}
+    return SearchFilter(description, criteria, keep_mask)
 
 
 def _pdf_names(df: pd.DataFrame) -> pd.Series:

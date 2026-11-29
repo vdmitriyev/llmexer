@@ -27,6 +27,13 @@ from llmexer.base.search import (
     write_records_to_csv,
     write_search_queries,
 )
+from llmexer.base.search_changes import (
+    ACTIONS,
+    append_change,
+    append_merge_change,
+    read_changes,
+    removed_dois,
+)
 from llmexer.base.search_engines import (
     ENGINES,
     check_search_queries,
@@ -35,6 +42,7 @@ from llmexer.base.search_engines import (
     resolve_engines,
 )
 from llmexer.base.search_export import export_csv_to_html
+from llmexer.base.search_filters import FILTER_OPTIONS, build_filters
 from llmexer.base.search_query import describe_notation, detect_notation
 from llmexer.common import (
     ensure_directory_exists,
@@ -83,7 +91,6 @@ MERGED_FILTERED_SUFFIX = "__merged_filtered.csv"
 SEARCH_JSONS_DIR = "jsons"
 
 # Shared audit log (within `searches/logs/`) recording every applied filter.
-FILTERS_LOG_FILENAME = "filters-applied.log"
 
 # Raw JSON responses live in the `jsons/` subdir; the download-failed CSV lives in the
 # `logs/` subdir; the rest sit directly in `searches/`.
@@ -635,6 +642,17 @@ def run(
         if index:
             counts[f"{key}_duplicates"] = len(found) - added
         write_records_to_csv(records, csv_path)
+        append_change(
+            searches_path,
+            command="search run",
+            action="add",
+            search_id=search_id,
+            file=Path(csv_path).name,
+            rows_in=before,
+            rows_out=len(records),
+            description=engine_info.label,
+            details={"engine": key, "found": len(found), "added": added},
+        )
         if found or not engine_info.required_env or os.getenv(engine_info.required_env):
             cprint(f"[bold green]{engine_info.label}:[/bold green] {len(found)} found, {added} new added")
             cprint(f"File with {engine_info.label} raw responses ([magenta]JSON[/magenta]):\n  {raw_paths[key]}")
@@ -717,6 +735,15 @@ def merge(
             continue
 
         merged_df.to_csv(output_path, index=False, encoding="utf-8", sep=";")
+        append_merge_change(
+            searches_path,
+            command="search merge",
+            pid=pid,
+            output_path=output_path,
+            csv_paths=csvs,
+            merged_df=merged_df,
+            run_columns=run_columns,
+        )
         cprint(
             f"[bold green]Merged[/bold green] {len(run_columns)} {label} search(es) into "
             f"{len(merged_df)} unique publication(s)."
@@ -729,7 +756,7 @@ def stats(
     file: str = typer.Option(
         None,
         "--file",
-        help="YAML search config filename or bare search ID.",
+        help="Name of the YAML search file in searches/ (e.g. '20260401-abc123.yaml').",
     ),
     pid: str = typer.Option(
         None,
@@ -789,24 +816,11 @@ def stats(
         console.print(tbl_filtered)
 
 
-def _log_filter_applied(logs_path, search_file, desc, input_n, output_n):
-    """Append one line documenting an applied filter to ``filters-applied.log``."""
-    ensure_directory_exists(logs_path)
-    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    line = (
-        f"{timestamp} search file: {search_file}; filter applied: {desc} ; "
-        f"input rows: {input_n}; output rows: {output_n}\n"
-    )
-    log_path = os.path.join(logs_path, FILTERS_LOG_FILENAME)
-    with open(log_path, "a", encoding="utf-8") as f:
-        f.write(line)
-
-
-def _filter_search(search_id, experiment_path, filters):
-    """Apply the given exclusion ``filters`` to one search, rewriting its ``__filtered.csv``.
+def _filter_search(search_id, experiment_path, filters, command="search filter", action="filter"):
+    """Apply the given exclusion ``filters`` (``SearchFilter``) to one search, rewriting its ``__filtered.csv``.
 
     Reads the existing ``__filtered.csv`` if present (so filters chain), otherwise the
-    ``__results.csv``. Each applied filter is recorded in ``searches/logs/filters-applied.log``.
+    ``__results.csv``. Each applied filter is recorded in ``searches/logs/search-changes.jsonl``.
     """
     searches_path = os.path.join(experiment_path, SEARCHES_DIR)
     results_path = os.path.join(searches_path, f"{search_id}__results.csv")
@@ -821,19 +835,33 @@ def _filter_search(search_id, experiment_path, filters):
     df = pd.read_csv(source_path, sep=";")
 
     cprint(f"Source: [bold]{Path(source_path).name}[/bold]")
-    logs_path = os.path.join(searches_path, SEARCHES_LOGS_DIR)
 
     current = df
-    for desc, keep_mask in filters:
-        input_n = len(current)
-        current = current[keep_mask(current)]
-        output_n = len(current)
+    for search_filter in filters:
+        before = current
+        current = current[search_filter.keep_mask(current)]
         cprint(
-            f"Excluded [bold cyan]{desc}[/bold cyan]: "
-            f"[bold white]{input_n}[/bold white] → [bold green]{output_n}[/bold green]"
+            f"Excluded [bold cyan]{search_filter.description}[/bold cyan]: "
+            f"[bold white]{len(before)}[/bold white] → [bold green]{len(current)}[/bold green]"
         )
+        note = search_filter.note(before) if search_filter.note else None
+        if note:
+            cprint(f"  [yellow]{note}[/yellow]")
         if not settings.dry_run:
-            _log_filter_applied(logs_path, Path(filtered_path).name, desc, input_n, output_n)
+            dois, without_doi = removed_dois(before, current)
+            append_change(
+                searches_path,
+                command=command,
+                action=action,
+                search_id=search_id,
+                file=Path(filtered_path).name,
+                rows_in=len(before),
+                rows_out=len(current),
+                description=search_filter.description,
+                criteria=search_filter.criteria,
+                dois=dois,
+                without_doi=without_doi,
+            )
 
     if not settings.dry_run:
         current.to_csv(filtered_path, index=False, encoding="utf-8", sep=";")
@@ -848,7 +876,7 @@ def filter_results(
     file: str = typer.Option(
         None,
         "--file",
-        help="YAML search config filename or bare search ID. If omitted, the filter is applied to every search in the project.",
+        help="Name of the YAML search file in searches/ (e.g. '20260401-abc123.yaml'). If omitted, the filter is applied to every search in the project.",
     ),
     pid: str = typer.Option(
         None,
@@ -875,34 +903,95 @@ def filter_results(
         "--downloaded",
         help="Exclude rows that are not downloaded (keep only downloaded papers).",
     ),
+    min_citations: int = typer.Option(
+        None,
+        "--min-citations",
+        min=1,
+        help="Keep only papers cited at least this many times (1 = cited at all; 'more than 5' = 6). "
+        "Rows without a citation count are removed: PubMed, arXiv and Zenodo do not report one.",
+    ),
+    min_references: int = typer.Option(
+        None,
+        "--min-references",
+        min=1,
+        help="Keep only papers with at least this many references (drops editorials and short items). "
+        "Rows without a reference count are removed.",
+    ),
+    year_from: int = typer.Option(
+        None,
+        "--year-from",
+        help="Keep only papers published in or after this year. Rows without a year are removed.",
+    ),
+    year_to: int = typer.Option(
+        None,
+        "--year-to",
+        help="Keep only papers published in or before this year. Rows without a year are removed.",
+    ),
+    open_access: bool = typer.Option(
+        False,
+        "--open-access",
+        help="Keep only open-access papers. Rows without an open-access flag are removed.",
+    ),
+    has_abstract: bool = typer.Option(
+        False,
+        "--has-abstract",
+        help="Exclude rows without an abstract.",
+    ),
+    has_doi: bool = typer.Option(
+        False,
+        "--has-doi",
+        help="Exclude rows without a DOI.",
+    ),
+    keyword: list[str] = typer.Option(
+        None,
+        "--keyword",
+        help="Keep only papers whose title or abstract matches this regular expression (case-insensitive). "
+        "Given more than once, every pattern must match; use 'a|b' for either.",
+    ),
+    exclude_keyword: list[str] = typer.Option(
+        None,
+        "--exclude-keyword",
+        help="Exclude papers whose title or abstract matches this regular expression (case-insensitive). "
+        "Can be given more than once.",
+    ),
+    only_source: list[str] = typer.Option(
+        None,
+        "--only-source",
+        help="Keep only rows whose entry_source is one of these values (case-insensitive, e.g. 'PubMed'). "
+        "Can be given more than once.",
+    ),
+    extracted: bool = typer.Option(
+        False,
+        "--extracted",
+        help="Keep only papers with extracted text (a TXT or Markdown file).",
+    ),
 ) -> None:
     """Exclude papers from searches by one or more criteria, rewriting ``__filtered.csv``.
 
     Reads the existing ``__filtered.csv`` if present (so filters chain), otherwise the
     ``__results.csv``. With ``--file`` a single search is filtered; without it, every search in the
-    project is filtered. Each applied filter is recorded in ``searches/logs/filters-applied.log``.
+    project is filtered. Each applied filter is recorded in ``searches/logs/search-changes.jsonl``.
     """
 
-    # Build the ordered list of active exclusion filters: (description, keep-mask builder).
-    filters = []
-    if language is not None:
-        filters.append((f"language={language}", lambda d: d["language"] != language))
-    if source is not None:
-        filters.append((f"source={source}", lambda d: d["entry_source"] != source))
-    if doi is not None:
-        filters.append((f"doi={doi}", lambda d: d["doi"] != doi))
-    if downloaded:
-        filters.append(
-            (
-                "downloaded",
-                lambda d: d["pdf_downloaded"].astype(str).str.strip().str.lower().isin({"true", "1"}),
-            )
-        )
-
+    filters = build_filters(
+        language=language,
+        source=source,
+        doi=doi,
+        downloaded=downloaded,
+        min_citations=min_citations,
+        min_references=min_references,
+        year_from=year_from,
+        year_to=year_to,
+        open_access=open_access,
+        has_abstract=has_abstract,
+        has_doi=has_doi,
+        keywords=keyword,
+        exclude_keywords=exclude_keyword,
+        only_sources=only_source,
+        extracted=extracted,
+    )
     if not filters:
-        raise UnexpectedCLIParamsException(
-            "Provide at least one filter criterion: --language, --source, --doi, --downloaded."
-        )
+        raise UnexpectedCLIParamsException(f"Provide at least one filter criterion: {', '.join(FILTER_OPTIONS)}.")
 
     pid = get_proper_pid(pid)
     experiment_path = get_project_directory_path(pid)
@@ -922,6 +1011,93 @@ def filter_results(
         _filter_search(search_id, experiment_path, filters)
 
 
+@app.command(name="log")
+def show_log(
+    file: str = typer.Option(
+        None,
+        "--file",
+        help="YAML search config filename or bare search ID. If omitted, the changes of every search are shown.",
+    ),
+    pid: str = typer.Option(
+        None,
+        "--pid",
+        help="Project ID. If not provided, uses PROJECT_ID from .env.",
+    ),
+    action: list[str] = typer.Option(
+        None,
+        "--action",
+        help=f"Show only these actions ({', '.join(ACTIONS)}). Can be given more than once.",
+    ),
+    as_json: bool = typer.Option(
+        False,
+        "--json",
+        help="Print the entries as JSON lines instead of a table.",
+    ),
+) -> None:
+    """Show the changes made to the search CSVs, from ``searches/logs/search-changes.jsonl``.
+
+    Read only: an old ``filters-applied.log`` is shown but not converted.
+    """
+
+    actions = list(action or [])
+    unknown = [name for name in actions if name not in ACTIONS]
+    if unknown:
+        raise UnexpectedCLIParamsException(f"Unknown --action {unknown}. Use one of: {', '.join(ACTIONS)}.")
+
+    pid = get_proper_pid(pid)
+    experiment_path = get_project_directory_path(pid)
+    searches_path = os.path.join(experiment_path, SEARCHES_DIR)
+
+    entries = read_changes(searches_path)
+    if file is not None:
+        search_id = _search_id_from_file(file)
+        entries = [entry for entry in entries if entry.get("search_id") == search_id]
+    if actions:
+        entries = [entry for entry in entries if entry.get("action") in actions]
+
+    if not entries:
+        cprint("No changes logged.")
+        return
+
+    if as_json:
+        for entry in entries:
+            print(json.dumps(entry, ensure_ascii=False))
+        return
+
+    console.print(_build_changes_table(entries))
+
+
+def _build_changes_table(entries):
+    table = Table(title="Search changes", border_style="bright_blue")
+    table.add_column("Time", style="dim", no_wrap=True)
+    table.add_column("Command")
+    table.add_column("Action", style="bold cyan")
+    table.add_column("File", style="yellow")
+    table.add_column("Description")
+    table.add_column("Rows", justify="right")
+    table.add_column("Removed DOIs", justify="right")
+    for entry in entries:
+        if "raw" in entry:
+            table.add_row("", "legacy", "", "", escape(entry["raw"]), "", "")
+            continue
+        command = entry.get("command") or ""
+        if entry.get("legacy"):
+            command = f"{command} (legacy)".strip()
+        dois = entry.get("removed_dois")
+        removed = "?" if dois is None else str(len(dois))
+        rows = f"{entry.get('rows_in')} → {entry.get('rows_out')}"
+        table.add_row(
+            str(entry.get("timestamp") or "").replace("T", " ")[:16],
+            command,
+            entry.get("action") or "",
+            entry.get("file") or "",
+            escape(entry.get("description") or ""),
+            rows,
+            removed,
+        )
+    return table
+
+
 def _search_id_from_file(name):
     """Return the bare search id for a search filename (strips extension + role suffix)."""
     stem = os.path.splitext(os.path.basename(name))[0]
@@ -931,7 +1107,23 @@ def _search_id_from_file(name):
     return stem
 
 
-def _sync_search(search_id, experiment_path, add_new_rows=True):
+def _log_sync(searches_path, command, search_id, csv_path, rows_in, rows_out, updated, added):
+    """Log a ``sync`` entry for one CSV, unless the sync changed nothing in it."""
+    if not updated and not added:
+        return
+    append_change(
+        searches_path,
+        command=command,
+        action="sync",
+        search_id=search_id,
+        file=Path(csv_path).name,
+        rows_in=rows_in,
+        rows_out=rows_out,
+        details={"updated": updated, "added": added},
+    )
+
+
+def _sync_search(search_id, experiment_path, add_new_rows=True, command="search sync"):
     """Reconcile a search's ``__results.csv`` (and ``__filtered.csv``) against the papers/ folder.
 
     When ``add_new_rows`` is ``False`` only files listed in existing rows are checked; PDFs present
@@ -953,6 +1145,7 @@ def _sync_search(search_id, experiment_path, add_new_rows=True):
     if not settings.dry_run:
         updated_df.to_csv(results_csv, index=False, encoding="utf-8", sep=";")
         logger.debug("Synced results CSV: '%s'", results_csv)
+        _log_sync(searches_path, command, search_id, results_csv, len(df), len(updated_df), updated_count, added_count)
     else:
         cprint(f"[bold yellow]Dry run:[/bold yellow] would write '{results_csv}'")
 
@@ -964,6 +1157,16 @@ def _sync_search(search_id, experiment_path, add_new_rows=True):
         if not settings.dry_run:
             updated_filtered_df.to_csv(filtered_csv, index=False, encoding="utf-8", sep=";")
             logger.debug("Synced filtered CSV: '%s'", filtered_csv)
+            _log_sync(
+                searches_path,
+                command,
+                search_id,
+                filtered_csv,
+                len(filtered_df),
+                len(updated_filtered_df),
+                f_updated,
+                f_added,
+            )
         else:
             cprint(f"[bold yellow]Dry run:[/bold yellow] would write '{filtered_csv}'")
 
@@ -977,7 +1180,7 @@ def sync(
     file: str = typer.Option(
         None,
         "--file",
-        help="YAML search config filename or bare search ID. If omitted, every search in the project is synced.",
+        help="Name of the YAML search file in searches/ (e.g. '20260401-abc123.yaml'). If omitted, every search in the project is synced.",
     ),
     pid: str = typer.Option(
         None,
@@ -1094,10 +1297,10 @@ def remove(
     the merged filtered CSV. The <id>__results.csv files are never changed.
 
     Deletes the PDF and the TXT / Markdown extracted from it. Removed rows are logged in
-    searches/logs/filters-applied.log, like `search filter`.
+    searches/logs/search-changes.jsonl, like `search filter`.
     Same as `papers remove`.
     """
 
     from llmexer.commands.papers import remove_papers
 
-    remove_papers(pid, doi, name, yes)
+    remove_papers(pid, doi, name, yes, command="search remove")

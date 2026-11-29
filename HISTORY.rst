@@ -2,6 +2,16 @@
 History
 =======
 
+0.6.4 (unreleased)
+------------------
+
+* The changes to search CSVs are logged as JSON lines in ``searches/logs/search-changes.jsonl``, which replaces ``filters-applied.log`` (converted on the next change).
+* Add ``search log``: shows the changes as a table or as JSON (``--json``).
+* New ``search filter`` options: ``--min-citations``, ``--min-references``, ``--year-from`` / ``--year-to``, ``--open-access``, ``--has-abstract``, ``--has-doi``, ``--keyword`` / ``--exclude-keyword`` (regex), ``--only-source`` and ``--extracted``.
+* ``analysis draw-prisma`` splits the records removed by automation tools by filter.
+* ``experiment list`` takes ``--pid`` to show one project only.
+* Fixed the ``--file`` help of ``search stats``, ``filter`` and ``sync``: they need the YAML file name, not a bare search ID.
+
 0.6.3 (2026-11-27)
 -------------------
 

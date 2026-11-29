@@ -56,6 +56,12 @@ ENGINE_LABELS = {
     "zenodo": "Zenodo",
 }
 DUPLICATES_SUFFIX = "_duplicates"
+# Change log of the search CSVs (copy of llmexer.base.search_changes), and the file it replaced.
+CHANGES_LOG = "search-changes.jsonl"
+LEGACY_FILTERS_LOG = "filters-applied.log"
+EXCLUDING_ACTIONS = ("filter", "remove")
+MANUAL_REMOVAL = "manual removal"
+WITHOUT_DOI = "without DOI"
 
 EXPERIMENT_TABLE_PREFIX = "experiment_"
 _PROVIDER_RE = re.compile(r"^[a-z0-9_]+$")
@@ -263,16 +269,72 @@ def removed_by_automation(project_dir, searches) -> tuple[int, str]:
 
 
 def _filters_applied(project_dir, searches) -> list[str]:
-    log_path = Path(project_dir) / SEARCHES_DIR / SEARCH_LOGS_DIR / "filters-applied.log"
-    if not log_path.is_file():
-        return []
-    wanted = {f"{search_id}{FILTERED_SUFFIX}" for search_id in searches}
     found = []
-    for line in log_path.read_text(encoding="utf-8").splitlines():
-        match = re.search(r"search file: (\S+); filter applied: (.*?) ; input rows", line)
-        if match and match.group(1) in wanted and match.group(2) not in found:
-            found.append(match.group(2))
+    for entry in _exclusions(project_dir, searches):
+        if entry["description"] not in found:
+            found.append(entry["description"])
     return found
+
+
+def _exclusions(project_dir, searches) -> list[dict]:
+    """The ``filter`` / ``remove`` entries of the change log for these searches, oldest first.
+
+    Falls back to the old ``filters-applied.log`` when the project has no change log yet.
+    """
+
+    logs_dir = Path(project_dir) / SEARCHES_DIR / SEARCH_LOGS_DIR
+    wanted = {f"{search_id}{FILTERED_SUFFIX}" for search_id in searches}
+    log_path = logs_dir / CHANGES_LOG
+    if log_path.is_file():
+        entries = []
+        for line in log_path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            entry = json.loads(line)
+            if entry.get("action") in EXCLUDING_ACTIONS and entry.get("file") in wanted:
+                entries.append(entry)
+        return entries
+
+    legacy_path = logs_dir / LEGACY_FILTERS_LOG
+    if not legacy_path.is_file():
+        return []
+    entries = []
+    for line in legacy_path.read_text(encoding="utf-8").splitlines():
+        match = re.search(r"search file: (\S+); filter applied: (.*?) ; input rows", line)
+        if match and match.group(1) in wanted:
+            entries.append({"action": "filter", "description": match.group(2), "removed_dois": None})
+    return entries
+
+
+def automation_reasons(project_dir, searches) -> dict | None:
+    """Records removed per filter, from the change log; ``None`` when no entry logged its DOIs.
+
+    Each DOI counts once, under the first entry that removed it. Removals by `papers remove`
+    are one reason, ``manual removal``; rows without a DOI are summed under ``without DOI``.
+    A reason whose DOIs were not logged (an old ``filters-applied.log``) is ``None``.
+    """
+
+    entries = _exclusions(project_dir, searches)
+    if all(entry.get("removed_dois") is None for entry in entries):
+        return None
+
+    reasons = {}
+    seen = set()
+    without_doi = 0
+    for entry in entries:
+        reason = MANUAL_REMOVAL if entry["action"] == "remove" else entry["description"]
+        dois = entry.get("removed_dois")
+        if dois is None:
+            reasons[reason] = None
+            continue
+        new = [doi for doi in dois if _normalize_text(doi) not in seen]
+        seen.update(_normalize_text(doi) for doi in new)
+        if reasons.get(reason, 0) is not None:
+            reasons[reason] = reasons.get(reason, 0) + len(new)
+        without_doi += int(entry.get("removed_without_doi") or 0)
+    if without_doi:
+        reasons[WITHOUT_DOI] = without_doi
+    return reasons
 
 
 def records_after_identification(project_dir, searches) -> int:
@@ -680,6 +742,9 @@ def derive(
         counts["duplicates"] = {"value": value, "source": note}
         value, note = removed_by_automation(project_dir, searches)
         counts["automation"] = {"value": value, "source": note}
+        reasons = automation_reasons(project_dir, searches)
+        if reasons:
+            counts["automation"]["by_reason"] = reasons
         counts["screened"] = {
             "value": records_after_identification(project_dir, searches),
             "source": "unique records after duplicates and filters",
@@ -868,6 +933,10 @@ def effective_counts(derived: dict, overrides: dict) -> dict:
     values = {key: (derived.get(key) or {}).get("value") for key in BOXES}
     for key, value in (overrides or {}).items():
         values[key] = value
+    # The breakdown only matches the derived count, so an override drops it.
+    reasons = (derived.get("automation") or {}).get("by_reason")
+    if reasons and "automation" not in (overrides or {}):
+        values["automation_reasons"] = reasons
     return values
 
 
@@ -939,8 +1008,11 @@ def _box_lines(values: dict) -> list[tuple[list[str], list[str]]]:
         "Records removed before screening:",
         f"  Duplicate records removed (n = {_n(values.get('duplicates'))})",
         f"  Records marked as ineligible by automation tools (n = {_n(values.get('automation'))})",
-        f"  Records removed for other reasons (n = {_n(values.get('other_removed'))})",
     ]
+    automation_reasons = values.get("automation_reasons")
+    if isinstance(automation_reasons, dict):
+        removed += [f"    {reason} (n = {_n(count)})" for reason, count in automation_reasons.items()]
+    removed.append(f"  Records removed for other reasons (n = {_n(values.get('other_removed'))})")
     reasons = values.get("excluded_reasons")
     excluded_reports = [f"Reports excluded (n = {_n(_total(reasons))})"]
     if isinstance(reasons, dict):

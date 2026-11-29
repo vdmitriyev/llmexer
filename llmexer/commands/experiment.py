@@ -2865,9 +2865,18 @@ def list_experiments(
         help="Sort projects by 'alpha' (alphabetical) or 'date' (creation date).",
     ),
     desc: bool = typer.Option(False, "--desc", help="Sort in descending order."),
+    pid: str = typer.Option(
+        None,
+        "--pid",
+        help="Show only this project. If not provided, every project is listed.",
+    ),
 ) -> None:
     """List all projects with their initialization state and generated experiments"""
+    if pid is not None:
+        get_project_directory_path(pid)
     entries = scan_projects(_constants.PROJECTS_PATH, sort_by, desc)
+    if pid is not None:
+        entries = [entry for entry in entries if entry.name == pid]
     if not entries:
         cprint("No projects found.")
         return
@@ -2880,6 +2889,7 @@ def list_experiments(
     table.add_column("Experiments", style="white")
 
     current_pid = settings.project_id
+    hint_pid = pid or current_pid
     run_hint = "llmexer experiment run --file "
     row_number = 0
     for entry in entries:
@@ -2913,8 +2923,9 @@ def list_experiments(
             table.add_row(*project_row(row_number, plain_cells, display_cells, is_current))
 
             is_default_sub = paths.name is None or paths.name == default
-            if is_current and is_default_sub and generated_files:
-                run_hint = f"llmexer experiment run{paths.exp_flag()} --file {generated_files[-1]}"
+            if entry.name == hint_pid and is_default_sub and generated_files:
+                pid_flag = f" --pid {pid}" if pid is not None and pid != current_pid else ""
+                run_hint = f"llmexer experiment run{pid_flag}{paths.exp_flag()} --file {generated_files[-1]}"
 
     console.print(table)
     legacy_projects = [entry.name for entry in entries if legacy_folder_hint(entry.path)]

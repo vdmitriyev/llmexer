@@ -11,6 +11,7 @@ from typer.testing import CliRunner
 
 import llmexer.base.analysis.prisma as prisma
 import llmexer.constants as constants
+from llmexer.base.search_changes import read_changes
 from llmexer.base.search_engines import ENGINES, parse_engine_keys, resolve_engines
 from llmexer.cli import app
 from llmexer.exceptions import UnexpectedCLIParamsException
@@ -182,6 +183,20 @@ def test_engines_run_in_order_and_add_only_new_papers(project, fake_engines, mon
     assert saved["engines"] == ["europepmc", "pubmed", "arxiv"]
     raw_files = sorted(path.name.split("__", 1)[1] for path in (project / "searches" / "jsons").iterdir())
     assert raw_files == ["arxiv_results_raw.json", "europepmc_results_raw.json", "pubmed_results_raw.json"]
+
+
+def test_each_engine_is_logged_as_an_add(project, fake_engines, monkeypatch):
+    _with_default(monkeypatch, "europepmc, pubmed")
+
+    assert _run().exit_code == 0
+
+    entries = read_changes(project / "searches")
+    assert [(e["action"], e["description"], e["rows_in"], e["rows_out"]) for e in entries] == [
+        ("add", "Europe PMC", 0, 2),
+        ("add", "PubMed", 2, 2),
+    ]
+    assert entries[1]["details"] == {"engine": "pubmed", "found": 1, "added": 0}
+    assert entries[0]["file"].endswith("__results.csv")
 
 
 def test_search_file_engines_win_over_the_default(project, fake_engines, monkeypatch):

@@ -8,6 +8,7 @@ import pytest
 from typer.testing import CliRunner
 
 from llmexer.cli import app
+from llmexer.exceptions import ProjectNotExistsException
 
 runner = CliRunner()
 
@@ -235,3 +236,41 @@ def test_list_excludes_non_db_files(projects_dir):
     assert "experiment_20240101" in result.output
     # The stray CSV should NOT be shown.
     assert "experiment_legacy" not in result.output
+
+
+def test_list_pid_shows_only_that_project(projects_dir):
+    """--pid limits the table to one project; its newest database goes into the run hint."""
+    for name in ("first-exp", "second-exp"):
+        exp_path = projects_dir / name / "experiments"
+        os.makedirs(exp_path)
+        (exp_path / "experiment_20240101_01.db").write_text("data\n")
+
+    result = runner.invoke(app, ["experiment", "list", "--pid", "second-exp"])
+
+    assert result.exit_code == 0, result.output
+    assert _names_from_output(result.output) == ["second-exp"]
+    assert "llmexer experiment run --pid second-exp --file experiment_20240101_01.db" in result.output
+
+
+def test_list_pid_of_the_active_project_needs_no_pid_in_the_hint(projects_dir, monkeypatch):
+    """When --pid names the active project, the run hint works without --pid."""
+    monkeypatch.setenv("PROJECT_ID", "first-exp")
+    for name in ("first-exp", "second-exp"):
+        exp_path = projects_dir / name / "experiments"
+        os.makedirs(exp_path)
+        (exp_path / "experiment_20240101_01.db").write_text("data\n")
+
+    result = runner.invoke(app, ["experiment", "list", "--pid", "first-exp"])
+
+    assert result.exit_code == 0, result.output
+    assert _names_from_output(result.output) == ["first-exp"]
+    assert "llmexer experiment run --file experiment_20240101_01.db" in result.output
+
+
+def test_list_unknown_pid_raises(projects_dir):
+    """An unknown --pid stops with ProjectNotExistsException instead of printing an empty table."""
+    os.makedirs(projects_dir / "first-exp")
+
+    result = runner.invoke(app, ["experiment", "list", "--pid", "missing"])
+
+    assert isinstance(result.exception, ProjectNotExistsException)

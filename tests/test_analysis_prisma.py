@@ -251,6 +251,83 @@ def test_duplicates_and_automation(project):
     assert automation == 1
     assert "language=de" in automation_note
     assert prisma.records_after_identification(project, ["s1", "s2"]) == 4
+    # The old log has no DOIs, so there is no breakdown.
+    assert prisma.automation_reasons(project, ["s1", "s2"]) is None
+
+
+def _changes_log(project, entries):
+    logs = project / "searches" / "logs"
+    (logs / "filters-applied.log").unlink()
+    lines = []
+    for entry in entries:
+        lines.append(json.dumps({"removed_without_doi": 0, **entry}))
+    _write(logs / "search-changes.jsonl", "\n".join(lines) + "\n")
+
+
+def test_automation_reasons_count_each_doi_once(project):
+    _changes_log(
+        project,
+        [
+            {"action": "add", "file": "s1__results.csv", "description": "OpenAlex", "removed_dois": []},
+            {
+                "action": "filter",
+                "file": "s1__filtered.csv",
+                "description": "language=de",
+                "removed_dois": ["10.1/x"],
+                "removed_without_doi": 1,
+            },
+            {
+                "action": "filter",
+                "file": "s2__filtered.csv",
+                "description": "downloaded",
+                "removed_dois": ["10.1/x", "10.1/y"],
+            },
+            {"action": "remove", "file": "s2__filtered.csv", "description": "doi=10.1/z", "removed_dois": ["10.1/z"]},
+            {
+                "action": "filter",
+                "file": "other__filtered.csv",
+                "description": "source=CORE",
+                "removed_dois": ["10.1/q"],
+            },
+        ],
+    )
+
+    assert prisma.automation_reasons(project, ["s1", "s2"]) == {
+        "language=de": 1,
+        "downloaded": 1,
+        "manual removal": 1,
+        "without DOI": 1,
+    }
+    _, note = prisma.removed_by_automation(project, ["s1", "s2"])
+    assert "language=de, downloaded, doi=10.1/z" in note
+
+
+def test_automation_reasons_unknown_for_converted_entries(project):
+    _changes_log(
+        project,
+        [
+            {
+                "legacy": True,
+                "action": "filter",
+                "file": "s1__filtered.csv",
+                "description": "language=de",
+                "removed_dois": None,
+            },
+            {"action": "filter", "file": "s1__filtered.csv", "description": "downloaded", "removed_dois": ["10.1/b"]},
+        ],
+    )
+
+    reasons = prisma.automation_reasons(project, ["s1", "s2"])
+    assert reasons == {"language=de": None, "downloaded": 1}
+
+    derived = prisma.derive_counts(project, searches=["s1", "s2"])
+    assert derived["automation"]["by_reason"] == reasons
+    values = prisma.effective_counts(derived, {})
+    svg = prisma.render_svg(values)
+    assert "language=de (n = ?)" in svg
+    assert "downloaded (n = 1)" in svg
+    # An override of the box drops the breakdown, which would no longer add up.
+    assert "automation_reasons" not in prisma.effective_counts(derived, {"automation": 5})
 
 
 # ---------------------------------------------------------------------------
