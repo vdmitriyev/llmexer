@@ -999,7 +999,7 @@ If you use `llmexer` in your research, please cite it. The metadata is in [CITAT
 @software{dmitriyev_llmexer_2026,
   author    = {Dmitriyev, Viktor and Valko, Danila},
   title     = {llmexer},
-  version   = {0.6.3},
+  version   = {0.6.4},
   year      = {2026},
   month     = {11},
   doi       = {10.5281/zenodo.23646932},
