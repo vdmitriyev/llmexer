@@ -2,7 +2,7 @@
 History
 =======
 
-0.6.4 (unreleased)
+0.6.4 (2026-11-29)
 ------------------
 
 * The changes to search CSVs are logged as JSON lines in ``searches/logs/search-changes.jsonl``, which replaces ``filters-applied.log`` (converted on the next change).
