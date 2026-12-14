@@ -217,8 +217,11 @@ def print_search_header(pid, search_id, query, year, only_open_access):
     console.print(header)
 
 
-def _export_csv(csv_path, pid, rewrite):
-    """Render a single search CSV to an HTML file next to it. Returns True when written."""
+def _export_csv(csv_path, pid, rewrite, papers_path=None):
+    """Render a single search CSV to an HTML file next to it. Returns True when written.
+
+    Rows whose `pdf_filename` is a file in `papers_path` are highlighted as downloaded.
+    """
 
     html_path = f"{os.path.splitext(csv_path)[0]}.html"
 
@@ -234,7 +237,7 @@ def _export_csv(csv_path, pid, rewrite):
         return False
 
     generated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    rows = export_csv_to_html(csv_path, html_path, pid, generated_at)
+    rows = export_csv_to_html(csv_path, html_path, pid, generated_at, papers_path=papers_path)
 
     cprint(f"File with export ([magenta]HTML[/magenta]) — {rows} rows:\n  {html_path}")
     return True
@@ -1271,8 +1274,9 @@ def export(
             cprint("No searches found.")
         return
 
+    papers_path = os.path.join(experiment_path, PAPERS_DIR)
     for csv_path in csv_paths:
-        _export_csv(csv_path, pid, rewrite)
+        _export_csv(csv_path, pid, rewrite, papers_path)
 
 
 @app.command(name="delete", hidden=True)

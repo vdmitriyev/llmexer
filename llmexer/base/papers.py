@@ -148,6 +148,7 @@ def download_pdf_from_url(
     If `forced_name` is given it is always used as the filename (e.g. structured YEAR_TITLE_DOI.pdf).
     If `fallback_name` is given it is used only when the URL cannot provide a .pdf filename.
     Raises PaperAddException on network error or non-PDF filename (when no fallback/forced name).
+    Raises PaperAddException when the response is not a PDF (no `%PDF-` in its first bytes).
     Raises PaperAlreadyExistsException if destination already exists.
     Respects settings.dry_run (skips write but still returns filename).
     """
@@ -189,18 +190,33 @@ def download_pdf_from_url(
 
     dst = os.path.join(papers_path, filename)
     if os.path.exists(dst):
-        raise PaperAlreadyExistsException(f"A paper named '{forced_name}' already exists in the papers directory.")
+        raise PaperAlreadyExistsException(f"A paper named '{filename}' already exists in the papers directory.")
 
     if not settings.dry_run:
-        try:
-            with open(dst, "wb") as fh:
-                for chunk in response.iter_content(chunk_size=8192):
-                    fh.write(chunk)
-        except requests.RequestException as exc:
-            raise PaperAddException(f"Failed to download '{url}': {exc}") from exc
+        _write_pdf(response, url, dst)
         logger.debug("Downloaded '%s' -> '%s'", url, dst)
 
     return filename
+
+
+def _write_pdf(response, url: str, dst: str) -> None:
+    """Save the response body to `dst` if it is a PDF. Writes `<dst>.part` first, so `dst` is never partial."""
+    tmp_path = dst + ".part"
+    try:
+        chunks = iter(response.iter_content(chunk_size=8192))
+        first = next(chunks, b"")
+        if b"%PDF-" not in first[:1024]:
+            raise PaperAddException(f"'{url}' did not return a PDF (starts with {first[:20]!r}).")
+        with open(tmp_path, "wb") as fh:
+            fh.write(first)
+            for chunk in chunks:
+                fh.write(chunk)
+        os.replace(tmp_path, dst)
+    except requests.RequestException as exc:
+        raise PaperAddException(f"Failed to download '{url}': {exc}") from exc
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
 
 
 def resolve_unpaywall_pdf_url(doi: str, email: str) -> str:

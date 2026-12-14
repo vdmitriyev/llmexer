@@ -230,6 +230,24 @@ def test_add_url_happy_path(projects_dir, mock_no_dotenv, experiment):
     assert (exp_path / "papers" / "paper.pdf").exists()
 
 
+def test_add_url_html_response_raises(projects_dir, mock_no_dotenv, experiment):
+    """--url that returns an HTML page instead of a PDF raises and saves nothing."""
+    pid, exp_path = experiment
+    mock_response = _make_mock_response()
+    mock_response.iter_content = Mock(return_value=[b"<html>Access denied</html>"])
+
+    mock_session = MagicMock()
+    mock_session.get.return_value = mock_response
+    with patch("llmexer.base.papers.make_http_session", return_value=mock_session):
+        result = runner.invoke(
+            app,
+            ["papers", "add", "--pid", pid, "--url", "http://example.com/paper.pdf"],
+        )
+
+    assert isinstance(result.exception, PaperAddException)
+    assert list((exp_path / "papers").iterdir()) == []
+
+
 def test_add_url_resolved_via_final_url(projects_dir, mock_no_dotenv, experiment):
     """--url without .pdf in original URL resolves filename from the final redirected URL."""
     pid, exp_path = experiment

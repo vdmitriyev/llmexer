@@ -478,7 +478,12 @@ Or from a filtered file, to download only the papers that passed your filters:
 llmexer papers download --pid llm-survey-2026 --search-file 20260401-bfdd863d__filtered.csv
 ```
 
-Failed downloads are written to a CSV in `searches/logs/`, so you can retry them. When the download finishes, the search is synced against your `papers/` folder: the listed rows are updated, and no new rows are added.
+To download only some papers of a search file, under the file names it plans, add `--doi` (repeatable) or `--doi-file` (one DOI per line). DOIs that are not in the file are reported:
+```bash
+llmexer papers download --pid llm-survey-2026 --search-file 20260401-bfdd863d__filtered.csv --doi-file dois.txt
+```
+
+Only real PDFs are saved: a response that is not a PDF (for example, a login page) counts as failed. Failed downloads are written to a CSV in `searches/logs/`, so you can retry them. When the download finishes, the search is synced against your `papers/` folder: the listed rows are updated, and no new rows are added.
 
 **2. Extract text from the papers**
 
@@ -829,7 +834,7 @@ The `papers` category manages the PDFs of a project.
 | `add --directory` | Copies every PDF from a directory and its subdirectories. Papers already in the project are skipped. | `llmexer papers add --directory /path/to/folder` |
 | `add --url` | Downloads a PDF from a URL. | `llmexer papers add --url https://example.com/paper.pdf` |
 | `download --doi` | Downloads open-access PDFs by DOI through the Unpaywall API. Needs your email, from `--email` or `UNPAYWALL_EMAIL`. | `llmexer papers download --doi 10.1038/nature12373 --email you@example.com` |
-| `download --search-file` | Downloads every paper with a DOI from a search result or filtered CSV, then syncs the search against `papers/`. Failures are logged so you can retry them. | `llmexer papers download --search-file 20260401-abc123__filtered.csv` |
+| `download --search-file` | Downloads every paper with a DOI from a search result or filtered CSV, then syncs the search against `papers/`. With `--doi` or `--doi-file` (one DOI per line), downloads only those rows, under the CSV's file names. Responses that are not a PDF count as failed. Failures are logged so you can retry them. | `llmexer papers download --search-file 20260401-abc123__filtered.csv` |
 | `extract` | Extracts the text of every PDF in `papers/`. The default `pypdf` backend saves `.txt`; the `docling` backend saves `.md`. Already extracted files are skipped unless you pass `--rewrite`. | `llmexer papers extract --pid my-project --processor docling` |
 | `find --missing` | Lists the papers of a search CSV whose PDF is not in `papers/` (the `pdf_downloaded` column is not used, since it can be out of date). Needs `--search-file`. `--filename-only` or `--doi-only` prints just that value, one per line (rows without it are left out). Changes nothing. | `llmexer papers find --missing --search-file 20260401-abc123__filtered.csv` |
 | `list` | Lists the files in the project's `papers/` folder. `--created` adds the creation time of each file. Sort with `--sort-by alpha` (default), `--sort-by date` (creation date) or `--sort-by size` (file size), and reverse with `--desc`. | `llmexer papers list --sort-by date --desc` |
@@ -883,7 +888,7 @@ Each engine's raw responses go to `searches/jsons/<ID>__<engine>_results_raw.jso
 | `merge` | Merges the project's search CSVs into one deduplicated results file and one deduplicated filtered file, marking which search each row came from and how often it was found. Supports `--rewrite` and `--dry-run`. | `llmexer search merge --pid my-project` |
 | `sync` | Reconciles a search against the project's `papers/` folder and updates which files each row has. Pass `--add-local-extra-pdfs` to also list PDFs that no row mentions yet. Leave out `--file` to sync every search. Supports `--dry-run`. | `llmexer search sync --file 20260401-abc123.yaml` |
 | `log` | Shows the changes made to the search CSVs as a table. Narrow it with `--file` and `--action` (repeatable); `--json` prints the entries as JSON lines. | `llmexer search log --action filter --json` |
-| `export` | Renders search results as an HTML page next to the CSV, with sortable columns, per-column filters, clickable DOIs and collapsible abstracts. Leave out `--file` and `--csv-file` to export the whole project. Supports `--rewrite` and `--dry-run`. | `llmexer search export --file 20260401-abc123.yaml` |
+| `export` | Renders search results as an HTML page next to the CSV, with sortable columns, per-column filters, clickable DOIs and collapsible abstracts. Rows whose PDF is in `papers/` are green (see the legend above the table). Leave out `--file` and `--csv-file` to export the whole project. Supports `--rewrite` and `--dry-run`. | `llmexer search export --file 20260401-abc123.yaml` |
 
 Write the query in **one** of the two notations. `llmexer` translates it for each engine. A query that mixes both is rejected. Every engine searches title and abstract.
 
@@ -999,9 +1004,9 @@ If you use `llmexer` in your research, please cite it. The metadata is in [CITAT
 @software{dmitriyev_llmexer_2026,
   author    = {Dmitriyev, Viktor and Valko, Danila},
   title     = {llmexer},
-  version   = {0.6.4},
+  version   = {0.6.5},
   year      = {2026},
-  month     = {11},
+  month     = {12},
   doi       = {10.5281/zenodo.23646932},
   url       = {https://github.com/vdmitriyev/llmexer},
   license   = {MIT}

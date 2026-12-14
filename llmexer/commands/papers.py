@@ -29,6 +29,7 @@ from llmexer.base.papers import (
 )
 from llmexer.base.search import (
     _is_missing,
+    _normalize_text,
     gather_search_csvs,
     merge_search_csvs,
     read_search_params,
@@ -152,6 +153,33 @@ def add(
         cprint(f"[bold green]Downloaded[/bold green] '{filename}' to project '{pid}'.")
 
 
+def _read_doi_file(path: Optional[Path]) -> List[str]:
+    """Return the DOIs of a text file, one per line. Blank lines and '#' comments are skipped."""
+    if path is None:
+        return []
+    dois = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        value = line.strip()
+        if value and not value.startswith("#"):
+            dois.append(value)
+    return dois
+
+
+def _restrict_to_dois(df: pd.DataFrame, dois: List[str], search_file: str) -> pd.DataFrame:
+    """Keep only the rows whose DOI is in `dois` (case-insensitive). Reports the DOIs not in the file."""
+    wanted = {_normalize_text(value) for value in dois}
+    if "doi" in df.columns:
+        row_dois = df["doi"].map(_normalize_text)
+    else:
+        row_dois = pd.Series("", index=df.index)
+    matches = row_dois.isin(wanted)
+    found = set(row_dois[matches])
+    for value in dois:
+        if _normalize_text(value) not in found:
+            cprint(f"[bold yellow]not in {escape(search_file)}[/bold yellow]: {escape(value)}")
+    return df[matches]
+
+
 @app.command()
 def download(
     pid: str = typer.Option(
@@ -167,7 +195,14 @@ def download(
     search_file: Optional[str] = typer.Option(
         None,
         "--search-file",
-        help=f"{_SEARCH_FILE_HELP} Iterates all rows and downloads each paper by DOI.",
+        help=f"{_SEARCH_FILE_HELP} Downloads every row by DOI, or only the rows of --doi / --doi-file when given.",
+    ),
+    doi_file: Optional[Path] = typer.Option(
+        None,
+        "--doi-file",
+        exists=True,
+        dir_okay=False,
+        help="Text file with one DOI per line. Blank lines and lines starting with '#' are ignored.",
     ),
     email: Optional[str] = typer.Option(
         UNPAYWALL_EMAIL,
@@ -177,9 +212,9 @@ def download(
 ) -> None:
     """Download open-access PDF(s) by DOI using the Unpaywall API"""
 
-    provided = sum(p is not None and p != [] for p in [doi or None, search_file])
-    if provided != 1:
-        raise UnexpectedCLIParamsException("Exactly one of --doi or --search-file must be provided.")
+    dois = [*(doi or []), *_read_doi_file(doi_file)]
+    if not dois and not search_file:
+        raise UnexpectedCLIParamsException("Give --doi / --doi-file, --search-file, or both.")
 
     resolved_email = email or os.getenv("UNPAYWALL_EMAIL")
     if not resolved_email:
@@ -196,8 +231,8 @@ def download(
 
     use_forced_name = False
     failed_csv_path: Optional[str] = None
-    if doi:
-        for single_doi in doi:
+    if not search_file:
+        for single_doi in dois:
             sanitized = "".join(c if (c.isalnum() or c in "-_.") else "_" for c in single_doi)
             download_items.append((single_doi, f"{sanitized}.pdf", None))
     else:
@@ -212,6 +247,8 @@ def download(
         logs_path = os.path.join(searches_path, SEARCHES_LOGS_DIR)
         failed_csv_path = os.path.join(logs_path, f"{stem}_download_failed.csv")
         df = pd.read_csv(csv_path, sep=";")
+        if dois:
+            df = _restrict_to_dois(df, dois, search_file)
         for _, row in df.iterrows():
             single_doi = row.get("doi")
             if not single_doi or (isinstance(single_doi, float)):

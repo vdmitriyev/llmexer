@@ -394,3 +394,26 @@ def test_export_row_counters(projects_dir, mock_no_dotenv, project_with_search):
     assert 'Total: <span class="count-value">2</span>' in html
     assert 'id="shown-count"' in html
     assert 'id="shown-percent"' in html
+
+
+def test_export_highlights_downloaded_rows(projects_dir, mock_no_dotenv, project_with_search):
+    """A row whose pdf_filename is a file in papers/ is green, and the legend counts it."""
+    papers_path = projects_dir / PID / "papers"
+    os.makedirs(papers_path)
+    (papers_path / "2023_Alice_Downloaded_Paper.pdf").write_bytes(b"%PDF-1.4")
+
+    html = _export_html(project_with_search)
+
+    assert html.count('<tr class="row-downloaded">') == 1
+    downloaded_row = html.split('<tr class="row-downloaded">')[1].split("</tr>")[0]
+    assert "Downloaded Paper" in downloaded_row
+    assert 'id="legend"' in html
+    assert "(1 of 2)" in html
+
+
+def test_export_ignores_stale_pdf_downloaded_flag(projects_dir, mock_no_dotenv, project_with_search):
+    """`pdf_downloaded=True` without the file in papers/ is not highlighted."""
+    html = _export_html(project_with_search)
+
+    assert 'class="row-downloaded"' not in html
+    assert "(0 of 2)" in html

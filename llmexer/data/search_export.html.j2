@@ -26,6 +26,11 @@
   #export-table tbody tr[hidden] { display: none; }
   /* Striping is driven by JS, not :nth-of-type, so it stays alternating while filtered. */
   #export-table tbody tr.row-odd > * { --bs-table-bg-type: var(--bs-tertiary-bg); }
+  /* After the striping rule, so a downloaded row stays green on odd rows too. */
+  #export-table tbody tr.row-downloaded > * { --bs-table-bg-type: var(--bs-success-bg-subtle); }
+  .legend-swatch { display: inline-block; width: .9rem; height: .9rem; vertical-align: -.1em;
+                   border: 1px solid var(--bs-success-border-subtle); border-radius: .2rem;
+                   background-color: var(--bs-success-bg-subtle); }
   .sort-indicator { opacity: .4; font-size: .75em; margin-left: .25rem; }
   th.sorted .sort-indicator { opacity: 1; }
   td.cell-long { min-width: 22rem; }
@@ -84,6 +89,12 @@
   </div>
 </div>
 
+<p class="small text-body-secondary mb-2" id="legend">
+  <span class="legend-swatch" aria-hidden="true"></span>
+  Downloaded: the row's <code>pdf_filename</code> is a file in <code>papers/</code>
+  ({{ downloaded_count }} of {{ row_count }})
+</p>
+
 <div class="table-responsive border rounded">
   <table class="table table-hover table-sm align-middle mb-0" id="export-table">
     <thead>
@@ -107,8 +118,8 @@
     </thead>
     <tbody>
       {% for row in rows %}
-      <tr>
-        {% for cell in row %}
+      <tr{% if row.downloaded %} class="row-downloaded"{% endif %}>
+        {% for cell in row.cells %}
         {% set column = columns[loop.index0] %}
         <td data-sort="{{ cell.sort }}" data-filter="{{ cell.filter }}"
             class="{% if column.kind == 'number' %}text-end{% elif column.kind == 'long' %}cell-long{% endif %}">

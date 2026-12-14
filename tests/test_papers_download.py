@@ -615,3 +615,179 @@ def test_download_summary_output(projects_dir, mock_no_dotenv, experiment):
     assert "Downloaded:" in result.output
     assert "Skipped:" in result.output
     assert "Failed:" in result.output
+
+
+# --- --doi / --doi-file together with --search-file ---
+
+
+def _write_search_csv(exp_path, search_file="20260101-aaaaaaaa__results.csv"):
+    import pandas as pd
+
+    searches_path = exp_path / "searches"
+    os.makedirs(searches_path, exist_ok=True)
+    rows = [
+        {"doi": "10.1000/AAA", "title": "A", "pdf_filename": "2020_a_10.1000_aaa.pdf"},
+        {"doi": "10.1000/bbb", "title": "B", "pdf_filename": "2021_b_10.1000_bbb.pdf"},
+        {"doi": "10.1000/ccc", "title": "C", "pdf_filename": "2022_c_10.1000_ccc.pdf"},
+    ]
+    pd.DataFrame(rows).to_csv(searches_path / search_file, index=False, sep=";", encoding="utf-8")
+    return search_file
+
+
+def test_download_search_file_with_doi_downloads_only_that_row(projects_dir, mock_no_dotenv, experiment):
+    """--doi with --search-file downloads only the matching row, under the CSV's pdf_filename."""
+    pid, exp_path = experiment
+    search_file = _write_search_csv(exp_path)
+
+    unpaywall_mock = _make_unpaywall_response("http://example.com/publisher-name.pdf")
+    pdf_mock = _make_pdf_response("http://example.com/publisher-name.pdf")
+
+    with (
+        patch(
+            "llmexer.base.papers.make_http_session",
+            side_effect=[_mock_session(unpaywall_mock), _mock_session(pdf_mock)],
+        ) as session_mock,
+        patch("llmexer.commands.search._sync_search"),
+    ):
+        result = runner.invoke(
+            app,
+            [
+                "papers",
+                "download",
+                "--pid",
+                pid,
+                "--search-file",
+                search_file,
+                "--doi",
+                "10.1000/aaa",
+                "--email",
+                "test@example.com",
+            ],
+        )
+
+    assert result.exit_code == 0, result.output
+    assert session_mock.call_count == 2
+    papers = sorted(p.name for p in (exp_path / "papers").iterdir())
+    assert papers == ["2020_a_10.1000_aaa.pdf"]
+
+
+def test_download_search_file_with_doi_file(projects_dir, mock_no_dotenv, experiment, tmp_path):
+    """--doi-file with --search-file skips blank lines and comments and reports DOIs not in the CSV."""
+    pid, exp_path = experiment
+    search_file = _write_search_csv(exp_path)
+    doi_file = tmp_path / "dois.txt"
+    doi_file.write_text("# wanted\n\n10.1000/bbb\n10.1000/missing\n", encoding="utf-8")
+
+    unpaywall_mock = _make_unpaywall_response("http://example.com/x.pdf")
+    pdf_mock = _make_pdf_response("http://example.com/x.pdf")
+
+    with (
+        patch(
+            "llmexer.base.papers.make_http_session",
+            side_effect=[_mock_session(unpaywall_mock), _mock_session(pdf_mock)],
+        ),
+        patch("llmexer.commands.search._sync_search"),
+    ):
+        result = runner.invoke(
+            app,
+            [
+                "papers",
+                "download",
+                "--pid",
+                pid,
+                "--search-file",
+                search_file,
+                "--doi-file",
+                str(doi_file),
+                "--email",
+                "test@example.com",
+            ],
+        )
+
+    assert result.exit_code == 0, result.output
+    assert "10.1000/missing" in result.output
+    assert "not in" in result.output
+    papers = sorted(p.name for p in (exp_path / "papers").iterdir())
+    assert papers == ["2021_b_10.1000_bbb.pdf"]
+
+
+def test_download_doi_file_alone(projects_dir, mock_no_dotenv, experiment, tmp_path):
+    """--doi-file on its own works like --doi."""
+    pid, exp_path = experiment
+    doi_file = tmp_path / "dois.txt"
+    doi_file.write_text("10.1000/xyz\n", encoding="utf-8")
+
+    unpaywall_mock = _make_unpaywall_response("http://example.com/paper.pdf")
+    pdf_mock = _make_pdf_response("http://example.com/paper.pdf")
+
+    with patch(
+        "llmexer.base.papers.make_http_session",
+        side_effect=[_mock_session(unpaywall_mock), _mock_session(pdf_mock)],
+    ):
+        result = runner.invoke(
+            app,
+            ["papers", "download", "--pid", pid, "--doi-file", str(doi_file), "--email", "test@example.com"],
+        )
+
+    assert result.exit_code == 0, result.output
+    assert (exp_path / "papers" / "paper.pdf").exists()
+
+
+def test_download_without_doi_or_search_file_raises(projects_dir, mock_no_dotenv, experiment):
+    """Neither --doi / --doi-file nor --search-file raises UnexpectedCLIParamsException."""
+    from llmexer.exceptions import UnexpectedCLIParamsException
+
+    pid, _ = experiment
+    result = runner.invoke(app, ["papers", "download", "--pid", pid, "--email", "test@example.com"])
+
+    assert result.exit_code != 0
+    assert isinstance(result.exception, UnexpectedCLIParamsException)
+
+
+# --- Only real PDFs are saved ---
+
+
+@pytest.mark.parametrize("body", [[b"<!DOCTYPE html><html>login</html>"], []])
+def test_download_non_pdf_response_fails(projects_dir, mock_no_dotenv, experiment, body):
+    """An HTML page or an empty body counts as failed and leaves no .pdf or .part file."""
+    pid, exp_path = experiment
+
+    unpaywall_mock = _make_unpaywall_response("http://example.com/paper.pdf")
+    pdf_mock = _make_pdf_response("http://example.com/paper.pdf")
+    pdf_mock.iter_content = Mock(return_value=body)
+
+    with patch(
+        "llmexer.base.papers.make_http_session",
+        side_effect=[_mock_session(unpaywall_mock), _mock_session(pdf_mock)],
+    ):
+        result = runner.invoke(
+            app,
+            ["papers", "download", "--pid", pid, "--doi", "10.1000/xyz", "--email", "test@example.com"],
+        )
+
+    assert result.exit_code == 0, result.output
+    assert "did not return a PDF" in result.output
+    assert list((exp_path / "papers").iterdir()) == []
+
+
+def test_download_exists_message_names_the_file(projects_dir, mock_no_dotenv, experiment):
+    """Without a forced name, the 'already exists' message names the file, not 'None'."""
+    pid, exp_path = experiment
+    papers_path = exp_path / "papers"
+    os.makedirs(papers_path)
+    (papers_path / "paper.pdf").write_bytes(b"existing")
+
+    unpaywall_mock = _make_unpaywall_response("http://example.com/paper.pdf")
+    pdf_mock = _make_pdf_response("http://example.com/paper.pdf")
+
+    with patch(
+        "llmexer.base.papers.make_http_session",
+        side_effect=[_mock_session(unpaywall_mock), _mock_session(pdf_mock)],
+    ):
+        result = runner.invoke(
+            app,
+            ["papers", "download", "--pid", pid, "--doi", "10.1000/xyz", "--email", "test@example.com"],
+        )
+
+    assert "'paper.pdf'" in result.output
+    assert "'None'" not in result.output

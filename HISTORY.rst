@@ -2,6 +2,14 @@
 History
 =======
 
+0.6.5 (2026-12-14)
+------------------
+
+* ``papers download`` takes ``--doi`` / ``--doi-file`` together with ``--search-file``: downloads only those rows, under the CSV's file names.
+* Downloads that are not a PDF (HTML page, empty file) are not saved and count as failed.
+* Fixed ``'None'`` in the "already exists" message of ``papers download``.
+* ``search export`` shows the rows whose PDF is in ``papers/`` in green, with a legend.
+
 0.6.4 (2026-11-29)
 ------------------
 

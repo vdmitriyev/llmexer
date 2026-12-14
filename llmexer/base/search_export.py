@@ -6,6 +6,7 @@ only makes sense for a search result CSV.
 """
 
 import os
+from typing import Optional
 
 import pandas as pd
 
@@ -25,6 +26,7 @@ from llmexer.base.html_export import (  # noqa: F401  # pylint: disable=unused-i
     _sanitize,
     render_template,
 )
+from llmexer.base.papers import list_paper_files
 from llmexer.logger import get_logger
 
 logger = get_logger()
@@ -76,8 +78,29 @@ def _order_columns(names: list) -> list:
     return ordered
 
 
-def build_export_context(df: pd.DataFrame, title: str, project_id: str, source_csv: str, generated_at: str) -> dict:
-    """Build the full rendering context for the HTML export template."""
+def _downloaded_flags(df: pd.DataFrame, present_names: set) -> list:
+    """Per row: True when its `pdf_filename` is one of `present_names`."""
+
+    pdf_column = next((name for name in df.columns if str(name).lower() == "pdf_filename"), None)
+    if pdf_column is None:
+        return [False] * len(df)
+    pdf_names = ["" if pd.isna(value) else str(value).strip() for value in df[pdf_column].tolist()]
+    return [bool(name) and name in present_names for name in pdf_names]
+
+
+def build_export_context(
+    df: pd.DataFrame,
+    title: str,
+    project_id: str,
+    source_csv: str,
+    generated_at: str,
+    present_names: Optional[set] = None,
+) -> dict:
+    """Build the full rendering context for the HTML export template.
+
+    `present_names` are the file names in `papers/`; a row whose `pdf_filename` is one of them
+    is marked as downloaded.
+    """
 
     columns = []
     cell_columns = []
@@ -103,6 +126,8 @@ def build_export_context(df: pd.DataFrame, title: str, project_id: str, source_c
         cell_columns.append([_build_cell(v, kind, link_template) for v in values])
 
     rows = [list(row) for row in zip(*cell_columns)] if cell_columns else []
+    downloaded = _downloaded_flags(df, present_names or set())
+    rows = [{"cells": cells, "downloaded": flag} for cells, flag in zip(rows, downloaded)]
 
     return {
         "title": title,
@@ -112,6 +137,7 @@ def build_export_context(df: pd.DataFrame, title: str, project_id: str, source_c
         "columns": columns,
         "rows": rows,
         "row_count": len(rows),
+        "downloaded_count": sum(downloaded),
     }
 
 
@@ -121,13 +147,17 @@ def render_search_export_html(context: dict) -> str:
     return render_template(TEMPLATE_NAME, context)
 
 
-def export_csv_to_html(csv_path: str, html_path: str, project_id: str, generated_at: str) -> int:
+def export_csv_to_html(
+    csv_path: str, html_path: str, project_id: str, generated_at: str, papers_path: Optional[str] = None
+) -> int:
     """Render a search result CSV to an HTML file. Returns the number of exported rows.
 
+    With `papers_path`, rows whose PDF is in that folder are highlighted as downloaded.
     Dry-run handling belongs to the caller; this always writes.
     """
 
     df = pd.read_csv(csv_path, sep=";", dtype=str, keep_default_na=False)
+    present_names = {path.name for path in list_paper_files(papers_path)} if papers_path else set()
 
     context = build_export_context(
         df,
@@ -135,6 +165,7 @@ def export_csv_to_html(csv_path: str, html_path: str, project_id: str, generated
         project_id=project_id,
         source_csv=os.path.basename(csv_path),
         generated_at=generated_at,
+        present_names=present_names,
     )
 
     with open(html_path, "w", encoding="utf-8") as f:
