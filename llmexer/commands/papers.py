@@ -59,6 +59,14 @@ from llmexer.exceptions import (
 
 app = typer.Typer(help="Manages the papers.")
 
+
+def _clean_env_value(value: Optional[str], default: str = "") -> str:
+    """Strip whitespace, including a trailing \\r from .env files edited on Windows."""
+    if value is None:
+        return default
+    return str(value).strip()
+
+
 _SEARCH_FILE_HELP = (
     "Search results CSV filename inside searches/ "
     "(e.g. '20260401-bfdd863d__results.csv' or '20260401-bfdd863d__filtered.csv')."
@@ -395,9 +403,11 @@ def extract(
         return
 
     if processor == PDFProcessor.docling:
-        resolved_url = docling_url or os.getenv("DOCLING_URL") or DEFAULT_DOCLING_URL
-        resolved_user = docling_user or os.getenv("DOCLING_USER") or ""
-        resolved_password = docling_password or os.getenv("DOCLING_PASSWORD") or ""
+        resolved_url = _clean_env_value(
+            docling_url or os.getenv("DOCLING_URL") or os.getenv("DOC_URL") or DEFAULT_DOCLING_URL
+        )
+        resolved_user = _clean_env_value(docling_user or os.getenv("DOCLING_USER") or os.getenv("DOC_USER"))
+        resolved_password = _clean_env_value(docling_password or os.getenv("DOCLING_PASSWORD") or os.getenv("DOC_PASS"))
         docling_auth = (resolved_user, resolved_password)
         cprint(f"Processor: [bold blue]docling[/bold blue] ({resolved_url})")
     else:

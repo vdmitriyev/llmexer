@@ -393,6 +393,88 @@ def test_extract_docling_default_url(projects_dir, mock_no_dotenv, experiment, m
     assert "localhost:5001" in call_url
 
 
+def _run_docling_extract(experiment, mock_session):
+    pid, exp_path = experiment
+    papers_path = exp_path / "papers"
+    os.makedirs(papers_path)
+    (papers_path / "paper.pdf").write_bytes(_make_pdf("content"))
+    with patch("llmexer.base.papers.make_http_session", return_value=mock_session):
+        return runner.invoke(app, ["papers", "extract", "--pid", pid, "--processor", "docling"])
+
+
+def _clear_docling_env(monkeypatch):
+    for name in (
+        "DOCLING_URL",
+        "DOCLING_USER",
+        "DOCLING_PASSWORD",
+        "DOCLING_TIMEOUT",
+        "DOC_URL",
+        "DOC_USER",
+        "DOC_PASS",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_extract_docling_supports_doc_env_aliases(projects_dir, mock_no_dotenv, experiment, monkeypatch):
+    """DOC_URL / DOC_USER / DOC_PASS are accepted as aliases for the DOCLING_* variables."""
+    _clear_docling_env(monkeypatch)
+    monkeypatch.setenv("DOC_URL", "https://alias-server:9191/")
+    monkeypatch.setenv("DOC_USER", "alias-user")
+    monkeypatch.setenv("DOC_PASS", "alias-pass")
+
+    mock_session = MagicMock()
+    mock_session.post.return_value = _make_docling_response("# Alias")
+    result = _run_docling_extract(experiment, mock_session)
+
+    assert result.exit_code == 0
+    assert mock_session.post.call_args[0][0] == "https://alias-server:9191/v1/convert/file"
+    assert mock_session.post.call_args.kwargs["auth"] == ("alias-user", "alias-pass")
+
+
+def test_extract_docling_strips_env_values(projects_dir, mock_no_dotenv, experiment, monkeypatch):
+    """Trailing whitespace or \\r (Windows-edited .env files) does not break the URL or credentials."""
+    _clear_docling_env(monkeypatch)
+    monkeypatch.setenv("DOCLING_URL", "https://docling-server:9191/\r")
+    monkeypatch.setenv("DOCLING_USER", "user\r")
+    monkeypatch.setenv("DOCLING_PASSWORD", " secret\r")
+
+    mock_session = MagicMock()
+    mock_session.post.return_value = _make_docling_response("# Stripped")
+    result = _run_docling_extract(experiment, mock_session)
+
+    assert result.exit_code == 0
+    assert mock_session.post.call_args[0][0] == "https://docling-server:9191/v1/convert/file"
+    assert mock_session.post.call_args.kwargs["auth"] == ("user", "secret")
+
+
+def test_extract_docling_timeout_from_env(projects_dir, mock_no_dotenv, experiment, monkeypatch):
+    """DOCLING_TIMEOUT overrides the request timeout for slow, OCR-heavy conversions."""
+    _clear_docling_env(monkeypatch)
+    monkeypatch.setenv("DOCLING_TIMEOUT", "900")
+
+    mock_session = MagicMock()
+    mock_session.post.return_value = _make_docling_response("# Slow")
+    result = _run_docling_extract(experiment, mock_session)
+
+    assert result.exit_code == 0
+    assert mock_session.post.call_args.kwargs["timeout"] == 900
+
+
+def test_extract_docling_invalid_timeout_falls_back(projects_dir, mock_no_dotenv, experiment, monkeypatch):
+    """A non-numeric DOCLING_TIMEOUT falls back to the default instead of crashing."""
+    from llmexer.base.papers import DOCLING_TIMEOUT
+
+    _clear_docling_env(monkeypatch)
+    monkeypatch.setenv("DOCLING_TIMEOUT", "slow")
+
+    mock_session = MagicMock()
+    mock_session.post.return_value = _make_docling_response("# Default timeout")
+    result = _run_docling_extract(experiment, mock_session)
+
+    assert result.exit_code == 0
+    assert mock_session.post.call_args.kwargs["timeout"] == DOCLING_TIMEOUT
+
+
 def test_extract_docling_skips_existing_md(projects_dir, mock_no_dotenv, experiment, monkeypatch):
     """Without --rewrite, a pre-existing .md file is skipped (docling processor)."""
     pid, exp_path = experiment
