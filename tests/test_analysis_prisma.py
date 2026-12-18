@@ -345,6 +345,13 @@ def test_automation_reasons_unknown_for_converted_entries(project):
         ([True, True, None], "all", prisma.KEPT),
         ([None, None], "majority", prisma.UNDECIDED),
         ([], "any", prisma.UNDECIDED),
+        ([True, True, None], "strict-majority", prisma.KEPT),
+        ([False, False, True], "strict-majority", prisma.EXCLUDED),
+        # One usable yes against an unusable answer is not a majority of all answers.
+        ([True, False, None], "strict-majority", prisma.UNDECIDED),
+        ([True, None], "strict-majority", prisma.UNDECIDED),
+        ([True, None, None], "strict-majority", prisma.UNDECIDED),
+        ([], "strict-majority", prisma.UNDECIDED),
     ],
 )
 def test_decide(votes, rule, decision):
@@ -366,7 +373,10 @@ def test_answer_field_reaches_nested_values():
     assert prisma.answer_field({"a": 1}, "screening.include") is None
 
 
-@pytest.mark.parametrize("rule, excluded", [("majority", {"S02", "S03"}), ("any", {"S03"}), ("all", {"S02", "S03"})])
+@pytest.mark.parametrize(
+    "rule, excluded",
+    [("majority", {"S02", "S03"}), ("any", {"S03"}), ("all", {"S02", "S03"}), ("strict-majority", {"S02", "S03"})],
+)
 def test_screen_rules(project, rule, excluded):
     data_csv, db = _exp(project, "abstracts")
 
@@ -382,6 +392,115 @@ def test_screen_unknown_field_lists_the_fields(project):
     data_csv, db = _exp(project, "abstracts")
     with pytest.raises(ValueError, match="Fields found: include"):
         prisma.screen(data_csv, db, "relevant", "majority")
+
+
+# ---------------------------------------------------------------------------
+# Votes that must quote the record (--evidence-field)
+# ---------------------------------------------------------------------------
+#
+# Q01 three supported yes votes                          -> kept
+# Q02 yes with an invented quote, two supported no votes  -> excluded
+# Q03 two no votes with invented quotes, one supported yes -> undecided under strict-majority,
+#     kept under majority (the one usable vote)
+# Q04 no evidence field at all                            -> every vote unusable
+
+QUOTED_DATA = (
+    "ID;Title;Abstract\n"
+    'Q01;Federated learning for retinal images;"We train a model across\n three hospitals."\n'
+    "Q02;A survey of chatbots;We review conversational agents.\n"
+    "Q03;Diabetic retinopathy grading;A CNN grades fundus photographs.\n"
+    "Q04;Unrelated title;Nothing to see.\n"
+)
+
+
+def _quoted(decision, evidence):
+    body = {"include": decision}
+    if evidence is not None:
+        body["evidence"] = evidence
+    return json.dumps(body)
+
+
+@pytest.fixture()
+def quoted(tmp_path):
+    data_csv = tmp_path / "data.csv"
+    data_csv.write_text(QUOTED_DATA, encoding="utf-8")
+    db = tmp_path / "experiment_20261218_01.db"
+    seed_db(
+        db,
+        {
+            "ollama": _answer_rows(
+                {
+                    "Q01": [
+                        _quoted("yes", "Federated learning for retinal images"),
+                        _quoted("yes", "We train a model across three hospitals."),
+                        _quoted("yes", "three hospitals"),
+                    ],
+                    "Q02": [
+                        _quoted("yes", "We evaluate federated learning."),
+                        _quoted("no", "A survey of chatbots"),
+                        _quoted("no", "conversational agents"),
+                    ],
+                    "Q03": [
+                        _quoted("no", "This is not about retinopathy."),
+                        _quoted("no", ""),
+                        _quoted("yes", "grades fundus photographs"),
+                    ],
+                    "Q04": [_quoted("yes", None), _quoted("no", None), _quoted("yes", None)],
+                },
+                "include",
+            )
+        },
+    )
+    return data_csv, db
+
+
+@pytest.mark.parametrize(
+    "evidence, text, found",
+    [
+        ("three hospitals", "We train a model across\n three hospitals.", True),
+        ("across three hospitals", "We train a model across\n three   hospitals.", True),
+        ("Three hospitals", "We train a model across three hospitals.", False),
+        ("four hospitals", "We train a model across three hospitals.", False),
+        ("", "anything", False),
+        ("   ", "anything", False),
+        (None, "anything", False),
+        (["three"], "three", False),
+    ],
+)
+def test_evidence_found(evidence, text, found):
+    assert prisma.evidence_found(evidence, text) is found
+
+
+def test_votes_without_quoted_evidence_are_unusable(quoted):
+    data_csv, db = quoted
+
+    decisions, note = prisma.screen(data_csv, db, "include", "strict-majority", evidence_field="evidence")
+
+    by_id = decisions.set_index("data_id")
+    assert by_id.loc["Q01", ["yes", "no", "unusable", "llm_decision"]].tolist() == [3, 0, 0, prisma.KEPT]
+    assert by_id.loc["Q02", ["yes", "no", "unusable", "llm_decision"]].tolist() == [0, 2, 1, prisma.EXCLUDED]
+    assert by_id.loc["Q03", ["yes", "no", "unusable", "llm_decision"]].tolist() == [1, 0, 2, prisma.UNDECIDED]
+    assert by_id.loc["Q04", ["yes", "no", "unusable", "llm_decision"]].tolist() == [0, 0, 3, prisma.UNDECIDED]
+    assert "votes count only with 'evidence' quoted from data.csv" in note
+    assert "2 undecided (no agreement reached) counted as kept" in note
+
+
+def test_majority_still_decides_on_the_remaining_usable_votes(quoted):
+    data_csv, db = quoted
+
+    decisions, _ = prisma.screen(data_csv, db, "include", "majority", evidence_field="evidence")
+
+    assert decisions.set_index("data_id").loc["Q03", "llm_decision"] == prisma.KEPT
+
+
+def test_without_evidence_field_quotes_are_not_checked(quoted):
+    data_csv, db = quoted
+
+    decisions, note = prisma.screen(data_csv, db, "include", "strict-majority")
+
+    by_id = decisions.set_index("data_id")
+    assert by_id.loc["Q03", ["yes", "no", "llm_decision"]].tolist() == [1, 2, prisma.EXCLUDED]
+    assert "quoted" not in note
 
 
 # ---------------------------------------------------------------------------
@@ -844,6 +963,18 @@ def test_cli_option_replaces_a_saved_setting(project):
     counts = _counts_file(project)
     assert counts["settings"]["llm_vote_rule"] == "all"
     assert counts["derived"]["screen_excluded"]["value"] == 2  # S02 and S03
+
+
+def test_cli_strict_majority_with_evidence_field_is_saved(project):
+    # The fixture's answers have no evidence field, so every vote is unusable.
+    result = _prisma("--field", "include", "--llm-vote-rule", "strict-majority", "--evidence-field", "evidence")
+
+    assert result.exit_code == 0, (result.output, result.exception)
+    counts = _counts_file(project)
+    assert counts["settings"]["llm_vote_rule"] == "strict-majority"
+    assert counts["settings"]["evidence_field"] == "evidence"
+    assert counts["derived"]["screen_excluded"]["value"] == 0
+    assert "4 undecided (no agreement reached)" in counts["derived"]["screen_excluded"]["source"]
 
 
 def test_cli_ignore_settings(project):

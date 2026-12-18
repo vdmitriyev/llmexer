@@ -406,6 +406,7 @@ PRISMA_SETTING_OPTIONS = {
     "fulltext_field": "--fulltext-field",
     "fulltext_prompt": "--fulltext-prompt",
     "reason_field": "--reason-field",
+    "evidence_field": "--evidence-field",
     "title": "--title",
 }
 PRISMA_LIST_SETTINGS = ("searches", "prompt", "filter_provider", "filter_model", "filter_profile", "fulltext_prompt")
@@ -417,6 +418,7 @@ class PrismaRule(str, Enum):
     majority = "majority"
     any = "any"
     all = "all"
+    strict_majority = "strict-majority"
 
 
 def _prisma_experiment(pid: str, exp: str | None, label: str):
@@ -567,6 +569,7 @@ def _derive_prisma(inputs: dict) -> tuple[dict, object]:
             screening_filters=prisma.answer_filters(settings, prisma.STAGE_SCREENING),
             fulltext_filters=prisma.answer_filters(settings, prisma.STAGE_FULLTEXT),
             manual=manual,
+            evidence_field=settings["evidence_field"],
         )
     except ValueError as e:
         raise UnexpectedCLIParamsException(str(e)) from e
@@ -600,7 +603,8 @@ _PRISMA_OPTIONS_HELP = {
     "search": "Search id(s) to count (repeatable, or comma-separated). Default: every search with results.",
     "field": "Yes/no field of the screening answers that keeps (yes) or excludes (no) a record.",
     "llm_vote_rule": "How the LLM answers (votes) for one record are combined: 'majority' (tie keeps), "
-    "'any' (one yes keeps), 'all' (one no excludes). Default: majority.",
+    "'any' (one yes keeps), 'all' (one no excludes), 'strict-majority' (more than half of all answers, "
+    "unusable ones included, must agree; otherwise undecided). Default: majority.",
     "prompt": "Count only the screening answers of these prompt(s) (repeatable, or comma-separated).",
     "filter_provider": "Count only the answers of these provider(s), at both stages.",
     "filter_model": "Count only the answers of these model(s), at both stages.",
@@ -609,6 +613,8 @@ _PRISMA_OPTIONS_HELP = {
     "fulltext_field": "Yes/no field of the full-text answers.",
     "fulltext_prompt": "Count only the full-text answers of these prompt(s).",
     "reason_field": "Field of the full-text answers holding the exclusion reason.",
+    "evidence_field": "Field of the screening answers that must quote the record's data.csv text "
+    "(whitespace aside) for its yes/no vote to count; votes without such a quotation are unusable.",
     "title": "Title drawn above the diagram.",
     "ignore_settings": "Do not re-use the settings saved in the counts file by the last run.",
 }
@@ -629,6 +635,7 @@ def draw_prisma(
     fulltext_field: str = typer.Option(None, "--fulltext-field", help=_PRISMA_OPTIONS_HELP["fulltext_field"]),
     fulltext_prompt: list[str] = typer.Option(None, "--fulltext-prompt", help=_PRISMA_OPTIONS_HELP["fulltext_prompt"]),
     reason_field: str = typer.Option(None, "--reason-field", help=_PRISMA_OPTIONS_HELP["reason_field"]),
+    evidence_field: str = typer.Option(None, "--evidence-field", help=_PRISMA_OPTIONS_HELP["evidence_field"]),
     title: str = typer.Option(None, "--title", help=_PRISMA_OPTIONS_HELP["title"]),
     ignore_settings: bool = typer.Option(False, "--ignore-settings", help=_PRISMA_OPTIONS_HELP["ignore_settings"]),
 ) -> None:
@@ -656,6 +663,7 @@ def draw_prisma(
         fulltext_field=fulltext_field,
         fulltext_prompt=fulltext_prompt,
         reason_field=reason_field,
+        evidence_field=evidence_field,
         title=title,
     )
     inputs = _prisma_inputs(pid, given, ignore_settings)
@@ -718,6 +726,7 @@ def add_prisma(
     fulltext_field: str = typer.Option(None, "--fulltext-field", help=_PRISMA_OPTIONS_HELP["fulltext_field"]),
     fulltext_prompt: list[str] = typer.Option(None, "--fulltext-prompt", help=_PRISMA_OPTIONS_HELP["fulltext_prompt"]),
     reason_field: str = typer.Option(None, "--reason-field", help=_PRISMA_OPTIONS_HELP["reason_field"]),
+    evidence_field: str = typer.Option(None, "--evidence-field", help=_PRISMA_OPTIONS_HELP["evidence_field"]),
     title: str = typer.Option(None, "--title", help=_PRISMA_OPTIONS_HELP["title"]),
     ignore_settings: bool = typer.Option(False, "--ignore-settings", help=_PRISMA_OPTIONS_HELP["ignore_settings"]),
     rewrite: bool = typer.Option(False, "--rewrite", help="Replace an existing PRISMA notebook, backing it up first."),
@@ -743,6 +752,7 @@ def add_prisma(
         fulltext_field=fulltext_field,
         fulltext_prompt=fulltext_prompt,
         reason_field=reason_field,
+        evidence_field=evidence_field,
         title=title,
     )
     inputs = _prisma_inputs(pid, given, ignore_settings)
@@ -793,6 +803,7 @@ def add_prisma(
         "fulltext_field": run_settings["fulltext_field"],
         "fulltext_prompts": run_settings["fulltext_prompt"],
         "reason_field": run_settings["reason_field"],
+        "evidence_field": run_settings["evidence_field"],
         "title": run_settings["title"],
         "counts_file": f"{prefix}{PRISMA_COUNTS}",
         "svg_file": f"{prefix}{PRISMA_SVG}",
