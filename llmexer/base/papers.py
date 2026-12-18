@@ -79,7 +79,14 @@ def extract_via_docling(pdf_path: Path, url: str, auth: tuple) -> str:
     """
     urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-    endpoint = f"{url.rstrip('/')}/v1/convert/file"
+    cleaned_url = str(url).strip()
+    cleaned_auth = tuple(str(part).strip() for part in auth) if auth else auth
+    try:
+        timeout = int(os.getenv("DOCLING_TIMEOUT", "").strip() or DOCLING_TIMEOUT)
+    except ValueError:
+        timeout = DOCLING_TIMEOUT
+
+    endpoint = f"{cleaned_url.rstrip('/')}/v1/convert/file"
     payload = {
         "options": json.dumps(
             {
@@ -108,11 +115,11 @@ def extract_via_docling(pdf_path: Path, url: str, auth: tuple) -> str:
             session = make_http_session()
             resp = session.post(
                 endpoint,
-                auth=auth,
+                auth=cleaned_auth,
                 files=files,
                 data=payload,
                 verify=False,
-                timeout=DOCLING_TIMEOUT,
+                timeout=timeout,
             )
     except requests.RequestException as exc:
         raise PaperExtractException(f"Docling request failed for '{pdf_path.name}': {exc}") from exc
