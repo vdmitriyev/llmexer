@@ -67,7 +67,7 @@ EXPERIMENT_TABLE_PREFIX = "experiment_"
 _PROVIDER_RE = re.compile(r"^[a-z0-9_]+$")
 
 # How the answers of several models (and prompts) for one record become one decision.
-RULES = ("majority", "any", "all")
+RULES = ("majority", "any", "all", "strict-majority")
 KEPT, EXCLUDED, UNDECIDED = "kept", "excluded", "undecided"
 
 YES_VALUES = {"yes", "y", "true", "1", "include", "included"}
@@ -414,6 +414,9 @@ def decide(votes: list, rule: str) -> str:
 
     ``majority``: more yes than no keeps it, more no excludes it, a tie keeps it.
     ``any``: one yes keeps it. ``all``: one no excludes it. No usable vote: undecided.
+    ``strict-majority``: more than half of *all* the votes, unusable ones included,
+    must agree; otherwise undecided. With three models, two must give the same usable
+    answer, so a failed or invalid answer can never help a record reach a decision.
     """
 
     if rule not in RULES:
@@ -421,6 +424,12 @@ def decide(votes: list, rule: str) -> str:
 
     yes = sum(1 for vote in votes if vote is True)
     no = sum(1 for vote in votes if vote is False)
+    if rule == "strict-majority":
+        if 2 * yes > len(votes):
+            return KEPT
+        if 2 * no > len(votes):
+            return EXCLUDED
+        return UNDECIDED
     if yes + no == 0:
         return UNDECIDED
     if rule == "any":
@@ -430,8 +439,37 @@ def decide(votes: list, rule: str) -> str:
     return KEPT if yes >= no else EXCLUDED
 
 
-def screening_decisions(answers: pd.DataFrame, data_ids, field: str, rule: str) -> pd.DataFrame:
+def _collapse_spaces(value) -> str:
+    return " ".join(str(value).split())
+
+
+def evidence_found(evidence, record_text: str) -> bool:
+    """Whether ``evidence`` is a non-empty quotation of ``record_text``.
+
+    The comparison is verbatim except for runs of whitespace, so a line break in
+    the record does not reject an otherwise exact quotation.
+    """
+
+    if _is_missing(evidence) or not isinstance(evidence, str):
+        return False
+    quote = _collapse_spaces(evidence)
+    return bool(quote) and quote in _collapse_spaces(record_text)
+
+
+def screening_decisions(
+    answers: pd.DataFrame,
+    data_ids,
+    field: str,
+    rule: str,
+    *,
+    evidence_field: str | None = None,
+    texts: dict | None = None,
+) -> pd.DataFrame:
     """One row per data_id: yes / no / unusable vote counts and the decision under ``rule``.
+
+    With ``evidence_field``, a yes/no vote counts only when that field of the same
+    answer quotes the record's text (``texts``, by data_id); a vote without such a
+    quotation is unusable.
 
     Raises:
         ValueError: when no answer holds ``field`` at all (most likely a typo).
@@ -446,8 +484,13 @@ def screening_decisions(answers: pd.DataFrame, data_ids, field: str, rule: str) 
         )
 
     votes_by_id: dict = {}
-    for data_id, value in zip(answers.get("data_id", []), values):
-        votes_by_id.setdefault(str(data_id), []).append(to_vote(value))
+    for data_id, answer, value in zip(answers.get("data_id", []), parsed, values):
+        vote = to_vote(value)
+        if vote is not None and evidence_field:
+            record_text = (texts or {}).get(str(data_id), "")
+            if not evidence_found(answer_field(answer, evidence_field), record_text):
+                vote = None
+        votes_by_id.setdefault(str(data_id), []).append(vote)
 
     rows = []
     for data_id in data_ids:
@@ -551,6 +594,20 @@ def _data_table(data_csv) -> tuple[list[str], dict]:
     return ids, titles
 
 
+def _data_texts(data_csv) -> dict:
+    """The text of every column but ``ID``, by data_id: what a quotation may come from."""
+
+    data = _read_csv(data_csv)
+    columns = [column for column in data.columns if column != "ID"]
+    texts = {}
+    for _, row in data.iterrows():
+        if _is_missing(row["ID"]):
+            continue
+        parts = [str(row[column]) for column in columns if not _is_missing(row[column])]
+        texts.setdefault(str(row["ID"]).strip(), "\n".join(parts))
+    return texts
+
+
 def _data_ids(data_csv) -> list[str]:
     return _data_table(data_csv)[0]
 
@@ -603,17 +660,22 @@ def screen(
     manual: pd.DataFrame | None = None,
     stage: str = STAGE_SCREENING,
     reason_field: str | None = None,
+    evidence_field: str | None = None,
 ) -> tuple[pd.DataFrame, str]:
     """Decisions for every record of an experiment's ``data.csv``, in ``DECISION_COLUMNS``.
 
     ``llm_decision`` comes from the answers left after ``filters``, combined by
     ``rule``; ``decision`` is the manual value from the decision file where there
-    is one. Undecided records (no usable answer) count as kept.
+    is one. Undecided records (no usable answer) count as kept. With
+    ``evidence_field``, votes must quote the record's ``data.csv`` text to count.
     """
 
     answers = filter_answers(load_answers(db_path), filters)
     data_ids, titles = _data_table(data_csv)
-    decisions = screening_decisions(answers, data_ids, field, rule).rename(columns={"decision": "llm_decision"})
+    texts = _data_texts(data_csv) if evidence_field else None
+    decisions = screening_decisions(answers, data_ids, field, rule, evidence_field=evidence_field, texts=texts).rename(
+        columns={"decision": "llm_decision"}
+    )
     decisions.insert(0, "stage", stage)
     decisions.insert(2, "title", [titles[data_id] for data_id in decisions["data_id"]])
     excluded = decisions.loc[decisions["llm_decision"] == EXCLUDED, "data_id"]
@@ -624,12 +686,15 @@ def screen(
     models = answers[["provider_name", "model_name", "profile_name"]].drop_duplicates().shape[0]
     prompts = answers["prompt_id"].nunique()
     note = f"field '{field}', rule '{rule}' over {models} model/profile(s) and {prompts} prompt(s)"
+    if evidence_field:
+        note += f", votes count only with '{evidence_field}' quoted from {Path(data_csv).name}"
     if describe_filters(filters):
         note += f" (only {describe_filters(filters)})"
     note += f", {Path(db_path).name}"
     undecided = int((decisions["decision"] == UNDECIDED).sum())
     if undecided:
-        note += f"; {undecided} undecided (no usable answer) counted as kept"
+        reason = "no agreement reached" if rule == "strict-majority" else "no usable answer"
+        note += f"; {undecided} undecided ({reason}) counted as kept"
     manual_count = int((decisions["manual"] != "").sum())
     if manual_count:
         note += f"; {manual_count} manual decision(s)"
@@ -717,6 +782,7 @@ def derive(
     screening_filters=None,
     fulltext_filters=None,
     manual=None,
+    evidence_field=None,
 ) -> tuple[dict, pd.DataFrame]:
     """``(counts, decisions)``: every box as ``{"value", "source"}``, and the decision table.
 
@@ -760,7 +826,13 @@ def derive(
             counts["screen_excluded"]["source"] = "no experiment database to read the answers from"
         elif field:
             decisions, note = screen(
-                screening_data, screening_db, field, rule, filters=screening_filters, manual=manual
+                screening_data,
+                screening_db,
+                field,
+                rule,
+                filters=screening_filters,
+                manual=manual,
+                evidence_field=evidence_field,
             )
             tables.append(decisions)
             excluded = int((decisions["decision"] == EXCLUDED).sum())
@@ -868,6 +940,7 @@ SETTINGS_KEYS = (
     "fulltext_field",
     "fulltext_prompt",
     "reason_field",
+    "evidence_field",
     "title",
 )
 
