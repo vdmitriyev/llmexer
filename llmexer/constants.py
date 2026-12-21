@@ -54,5 +54,7 @@ DEFAULT_CORE_MAX_RESPONSES = 5000
 DEFAULT_OPENROUTER_MAX_SPEND_USD = 5.0
 
 DEFAULT_DOCLING_URL = "http://localhost:5001/"
+# Seconds one docling request may take. Overridable via the DOCLING_TIMEOUT environment variable.
+DEFAULT_DOCLING_TIMEOUT = 300
 # DEFAULT_DOCLING_USER = "docling"
 # DEFAULT_DOCLING_PASSWORD = "docling"

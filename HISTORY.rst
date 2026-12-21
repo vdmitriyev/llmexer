@@ -2,6 +2,11 @@
 History
 =======
 
+0.6.6 (unreleased)
+------------------
+
+* ``papers extract --processor docling`` reads the request timeout from ``DOCLING_TIMEOUT`` (seconds, default ``300``), based on (`#20 <https://github.com/vdmitriyev/llmexer/pull/20>`_).
+
 0.6.5 (2026-12-14)
 ------------------
 

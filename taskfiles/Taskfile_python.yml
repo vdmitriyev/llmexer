@@ -148,7 +148,7 @@ tasks:
 
   pytest:
     desc: runs tests
-    aliases: [pt]
+    aliases: [pt, test]
     silent: true
     deps: [check-virtualenv]
     cmds:

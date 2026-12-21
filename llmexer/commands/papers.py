@@ -22,6 +22,7 @@ from llmexer.base.papers import (
     extract_via_docling,
     find_missing_papers,
     format_created_timestamp,
+    get_docling_timeout,
     is_paper_file,
     list_paper_files,
     resolve_unpaywall_pdf_url,
@@ -58,6 +59,7 @@ from llmexer.exceptions import (
 )
 
 app = typer.Typer(help="Manages the papers.")
+
 
 _SEARCH_FILE_HELP = (
     "Search results CSV filename inside searches/ "
@@ -399,7 +401,8 @@ def extract(
         resolved_user = docling_user or os.getenv("DOCLING_USER") or ""
         resolved_password = docling_password or os.getenv("DOCLING_PASSWORD") or ""
         docling_auth = (resolved_user, resolved_password)
-        cprint(f"Processor: [bold blue]docling[/bold blue] ({resolved_url})")
+        timeout_docling = get_docling_timeout()
+        cprint(f"Processor: [bold blue]docling[/bold blue] ({resolved_url}, timeout {timeout_docling} s)")
     else:
         cprint("Processor: [bold blue]pypdf[/bold blue]")
 
@@ -461,7 +464,7 @@ def extract(
                     continue
 
                 try:
-                    md_content = extract_via_docling(pdf_path, resolved_url, docling_auth)
+                    md_content = extract_via_docling(pdf_path, resolved_url, docling_auth, timeout_docling)
                 except PaperExtractException as exc:
                     cprint(f"{label} [bold red]error[/bold red] '{pdf_path.name}'. Extraction failed ({exc}).")
                     logger.debug("Docling extraction failed for '%s': %s", pdf_path, exc)

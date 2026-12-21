@@ -12,10 +12,12 @@ from typing import Optional
 import pandas as pd
 import requests
 import urllib3
+from rich.markup import escape
 
 from llmexer.base.search import _is_missing
 from llmexer.common import make_http_session
-from llmexer.configs import logger, settings
+from llmexer.configs import cprint, logger, settings
+from llmexer.constants import DEFAULT_DOCLING_TIMEOUT
 from llmexer.exceptions import (
     PaperAddException,
     PaperAlreadyExistsException,
@@ -23,7 +25,7 @@ from llmexer.exceptions import (
     PaperExtractException,
 )
 
-DOCLING_TIMEOUT = 300
+DOCLING_TIMEOUT_ENV_VAR = "DOCLING_TIMEOUT"
 UNPAYWALL_EMAIL = "llmexer.unpaywall@local.local"
 
 # File types a paper is made of: the PDF and its extracted text (pypdf / docling).
@@ -71,7 +73,26 @@ def remove_empty_image_placeholders(markdown: str) -> str:
     return text.strip()
 
 
-def extract_via_docling(pdf_path: Path, url: str, auth: tuple) -> str:
+def get_docling_timeout() -> int:
+    """The docling request timeout in seconds: DOCLING_TIMEOUT, else the default.
+
+    A value that is not a positive whole number is ignored, with a warning.
+    """
+    raw_value = os.getenv(DOCLING_TIMEOUT_ENV_VAR)
+    if not raw_value:
+        return DEFAULT_DOCLING_TIMEOUT
+
+    if raw_value.isdecimal() and int(raw_value) > 0:
+        return int(raw_value)
+
+    cprint(
+        f"[bold yellow]Warning:[/bold yellow] {DOCLING_TIMEOUT_ENV_VAR}='{escape(raw_value)}' is not a positive "
+        f"whole number. Using {DEFAULT_DOCLING_TIMEOUT} seconds."
+    )
+    return DEFAULT_DOCLING_TIMEOUT
+
+
+def extract_via_docling(pdf_path: Path, url: str, auth: tuple, timeout_docling: int = DEFAULT_DOCLING_TIMEOUT) -> str:
     """Upload a PDF to a docling-serve instance and return the extracted Markdown.
 
 
@@ -112,7 +133,7 @@ def extract_via_docling(pdf_path: Path, url: str, auth: tuple) -> str:
                 files=files,
                 data=payload,
                 verify=False,
-                timeout=DOCLING_TIMEOUT,
+                timeout=timeout_docling,
             )
     except requests.RequestException as exc:
         raise PaperExtractException(f"Docling request failed for '{pdf_path.name}': {exc}") from exc

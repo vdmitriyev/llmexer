@@ -130,6 +130,7 @@ Category: **docling**
 | `DOCLING_URL` | `http://localhost:5001/` | Remote `docling-serve` used by `papers extract --processor docling`. |
 | `DOCLING_USER` | *empty* | Username for the docling server. |
 | `DOCLING_PASSWORD` | *empty* | Password for the docling server. |
+| `DOCLING_TIMEOUT` | `300` | Seconds one docling request may take. Raise it for slow, OCR-heavy PDFs. |
 
 Category: **CLI**
 

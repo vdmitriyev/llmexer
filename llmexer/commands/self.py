@@ -13,6 +13,7 @@ from llmexer.common import get_user_agent
 from llmexer.configs import console, cprint
 from llmexer.constants import (
     DEFAULT_CORE_MAX_RESPONSES,
+    DEFAULT_DOCLING_TIMEOUT,
     DEFAULT_DOCLING_URL,
     DEFAULT_EXPERIMENTS_DIR,
     DEFAULT_MAX_OPENALEX_RESPONSES,
@@ -59,6 +60,7 @@ PAPERS_SEARCH_ENV_VARS = [
     EnvVar("DOCLING_URL", default=DEFAULT_DOCLING_URL),
     EnvVar("DOCLING_USER"),
     EnvVar("DOCLING_PASSWORD", secret=True),
+    EnvVar("DOCLING_TIMEOUT", default=str(DEFAULT_DOCLING_TIMEOUT)),
 ]
 
 

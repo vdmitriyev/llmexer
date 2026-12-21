@@ -393,6 +393,67 @@ def test_extract_docling_default_url(projects_dir, mock_no_dotenv, experiment, m
     assert "localhost:5001" in call_url
 
 
+def _run_docling_extract(experiment, mock_session):
+    pid, exp_path = experiment
+    papers_path = exp_path / "papers"
+    os.makedirs(papers_path)
+    (papers_path / "paper.pdf").write_bytes(_make_pdf("content"))
+    with patch("llmexer.base.papers.make_http_session", return_value=mock_session):
+        return runner.invoke(app, ["papers", "extract", "--pid", pid, "--processor", "docling"])
+
+
+def _clear_docling_env(monkeypatch):
+    for name in (
+        "DOCLING_URL",
+        "DOCLING_USER",
+        "DOCLING_PASSWORD",
+        "DOCLING_TIMEOUT",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_extract_docling_timeout_from_env(projects_dir, mock_no_dotenv, experiment, monkeypatch):
+    """DOCLING_TIMEOUT overrides the request timeout for slow, OCR-heavy conversions."""
+    _clear_docling_env(monkeypatch)
+    monkeypatch.setenv("DOCLING_TIMEOUT", "900")
+
+    mock_session = MagicMock()
+    mock_session.post.return_value = _make_docling_response("# Slow")
+    result = _run_docling_extract(experiment, mock_session)
+
+    assert result.exit_code == 0
+    assert mock_session.post.call_args.kwargs["timeout"] == 900
+
+
+@pytest.mark.parametrize("value", ["slow", "0", "-5", "1.5", " 900"])
+def test_extract_docling_invalid_timeout_falls_back(projects_dir, mock_no_dotenv, experiment, monkeypatch, value):
+    """A DOCLING_TIMEOUT that is not a positive whole number falls back to the default, with a warning."""
+    from llmexer.constants import DEFAULT_DOCLING_TIMEOUT
+
+    _clear_docling_env(monkeypatch)
+    monkeypatch.setenv("DOCLING_TIMEOUT", value)
+
+    mock_session = MagicMock()
+    mock_session.post.return_value = _make_docling_response("# Default timeout")
+    result = _run_docling_extract(experiment, mock_session)
+
+    assert result.exit_code == 0
+    assert mock_session.post.call_args.kwargs["timeout"] == DEFAULT_DOCLING_TIMEOUT
+    assert "is not a positive whole number" in result.output
+
+
+def test_get_docling_timeout(monkeypatch):
+    """Unset gives the default; a positive whole number is used as it is."""
+    from llmexer.base.papers import get_docling_timeout
+    from llmexer.constants import DEFAULT_DOCLING_TIMEOUT
+
+    monkeypatch.delenv("DOCLING_TIMEOUT", raising=False)
+    assert get_docling_timeout() == DEFAULT_DOCLING_TIMEOUT
+
+    monkeypatch.setenv("DOCLING_TIMEOUT", "1200")
+    assert get_docling_timeout() == 1200
+
+
 def test_extract_docling_skips_existing_md(projects_dir, mock_no_dotenv, experiment, monkeypatch):
     """Without --rewrite, a pre-existing .md file is skipped (docling processor)."""
     pid, exp_path = experiment
